@@ -172,6 +172,18 @@ bash install.sh --model-path /path/to/model
 bash start.sh --idle-reset-secs 3600
 ```
 
+On an RTX 5090 host, the repository also includes a CUDA 13.3 container image. Build it from the repository root and mount the checkpoint at runtime; weights are intentionally not copied into the image:
+
+```bash
+docker build --platform linux/amd64 -t lumine2-server:5090 .
+docker run --rm --gpus all -p 8000:8000 \
+  -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v lumine2-cache:/app/.install-cache \
+  lumine2-server:5090
+```
+
+The Dockerfile targets SM120 only. See [Docker installation](server/docs/INSTALL.md#docker) for prerequisites and port-mapping options.
+
 On Windows, install Client in `client/`, open your game, and point `MODEL_API_URL` to the server’s address and port:
 
 ```powershell

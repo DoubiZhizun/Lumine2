@@ -41,6 +41,7 @@ SASH 在同一上下文中维护两类历史：**情节历史（episodic history
 
 ## 执行栈
 
+- **有界 checkpoint 流式加载**（`sash/checkpoint_reader.py`、`sash/engine.py`）：启动时只索引 safetensors key，不保留 tensor 数据；后续最多同时驻留当前处理块和一个预取行块。大型矩阵直接写入最终设备缓冲区。FP8 权重使用两遍全局 `amax` 扫描，因此分块加载与整张量量化的结果逐 bit 一致。
 - **按架构选择 FP8 / BF16 KV 缓存与注意力**（`sash/kernels/arch_profile.py`、`sash/kernels/kv_backend.py`）：
   - **SM120 Blackwell（`paged_fp8`）**：使用 FP8 E4M3（`float8_e4m3fn`）分页 HND KV 缓存（`sash/kernels/paged_kv.py`）、引入的 CuTeDSL FP8 TMA 分页 split-KV 预填充（`sash/kernels/sm120_fmha.py`、`sash/kernels/sm120_fmha_prefill_fp8_tma.py` 与 `paged_kv.merge_split_kv`），以及融合的 T=4 解码注意力（`paged_kv.fused_decode_attn_fp8_paged`）。
   - **SM90 Hopper（`sm90_fp8_kv`）**：使用按 wave 对齐的连续 FP8 E4M3 KV 缓存（`sash/kernels/sm90_fp8_kv.py`）、原生 TMA FP8 WGMMA 预填充 / FA3（`ATTENTION_BACKEND=fa3`）、split-KV T=4 解码及融合 FP8 ViT（`sash/kernels/vit_fp8.py`）。其他 GPU 使用 FlashAttention-2（`ATTENTION_BACKEND=fa2`）；`sash/kernels/attention_backend.py` 显式选择后端，不会静默回退。
@@ -57,6 +58,7 @@ SASH 在同一上下文中维护两类历史：**情节历史（episodic history
 | 位置 | 职责 |
 |---|---|
 | [sash/server.py](../sash/server.py) · [sash/engine.py](../sash/engine.py) | HTTP 与会话管理；模型加载、预填充与推测解码 |
+| [sash/checkpoint_reader.py](../sash/checkpoint_reader.py) | safetensors shard 索引、有界行读取与单块预取 |
 | [sash/config.py](../sash/config.py) · [sash/check_install.py](../sash/check_install.py) | 参数注册；依赖、内核与预热检查 |
 | [sash/assets/](../sash/assets/) | 训练提示词与 MTP 草稿词表 |
 | [sash/protocol/](../sash/protocol/) | 动作语法、输出校验、纯动作解码与情节历史 |

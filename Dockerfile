@@ -1,0 +1,182 @@
+# RTX 5090 / SM120 only. The build stage compiles architecture-specific CUDA
+# dependencies once; the runtime stage does not ship nvcc or the CUDA SDK.
+ARG CUDA_VERSION=13.3.0
+ARG UBUNTU_VERSION=ubuntu22.04
+
+FROM nvidia/cuda:${CUDA_VERSION}-devel-${UBUNTU_VERSION} AS builder
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ARG PYTHON_VERSION=3.13
+ARG UV_VERSION=0.13.12
+ARG MAX_JOBS=2
+# Optional build-only proxy, for example:
+# --build-arg BUILD_PROXY=socks5h://host.docker.internal:1080
+ARG BUILD_PROXY=""
+ARG BUILD_NO_PROXY="localhost,127.0.0.1"
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    CUDA_HOME=/usr/local/cuda \
+    PATH=/opt/venv/bin:/usr/local/cuda/bin:${PATH} \
+    UV_PYTHON_INSTALL_DIR=/opt/python \
+    UV_MANAGED_PYTHON=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    UV_NO_CACHE=1 \
+    UV_CONCURRENT_DOWNLOADS=4 \
+    CMAKE_BUILD_PARALLEL_LEVEL=${MAX_JOBS} \
+    TORCH_CUDA_ARCH_LIST=12.0 \
+    CUDAARCHS=120 \
+    FLASH_ATTN_CUDA_ARCHS=120 \
+    MAX_JOBS=${MAX_JOBS}
+
+RUN if [ -n "${BUILD_PROXY}" ]; then \
+        export HTTP_PROXY="${BUILD_PROXY}" \
+               HTTPS_PROXY="${BUILD_PROXY}" \
+               ALL_PROXY="${BUILD_PROXY}" \
+               http_proxy="${BUILD_PROXY}" \
+               https_proxy="${BUILD_PROXY}" \
+               all_proxy="${BUILD_PROXY}" \
+               NO_PROXY="${BUILD_NO_PROXY}" \
+               no_proxy="${BUILD_NO_PROXY}"; \
+    fi; \
+    apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        git \
+        pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install a self-contained Python 3.13 because Ubuntu 22.04 does not ship it.
+RUN if [ -n "${BUILD_PROXY}" ]; then \
+        export HTTP_PROXY="${BUILD_PROXY}" \
+               HTTPS_PROXY="${BUILD_PROXY}" \
+               ALL_PROXY="${BUILD_PROXY}" \
+               http_proxy="${BUILD_PROXY}" \
+               https_proxy="${BUILD_PROXY}" \
+               all_proxy="${BUILD_PROXY}" \
+               NO_PROXY="${BUILD_NO_PROXY}" \
+               no_proxy="${BUILD_NO_PROXY}"; \
+    fi; \
+    curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" \
+        | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh \
+    && uv python install "${PYTHON_VERSION}" \
+    && uv venv --python "${PYTHON_VERSION}" --seed /opt/venv \
+    && python -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
+
+WORKDIR /app/server
+
+COPY server/pyproject.toml server/README.md server/LICENSE ./
+COPY server/sash ./sash
+COPY server/install.sh server/start.sh ./
+
+# Build flash-attn/causal-conv1d and the project against SM120 only.
+RUN if [ -n "${BUILD_PROXY}" ]; then \
+        export HTTP_PROXY="${BUILD_PROXY}" \
+               HTTPS_PROXY="${BUILD_PROXY}" \
+               ALL_PROXY="${BUILD_PROXY}" \
+               http_proxy="${BUILD_PROXY}" \
+               https_proxy="${BUILD_PROXY}" \
+               all_proxy="${BUILD_PROXY}" \
+               NO_PROXY="${BUILD_NO_PROXY}" \
+               no_proxy="${BUILD_NO_PROXY}"; \
+    fi; \
+    uv pip install --python /opt/venv/bin/python \
+        --upgrade pip setuptools wheel packaging ninja \
+    && uv pip install --python /opt/venv/bin/python \
+        torch==2.12.0 torchvision==0.27.0 \
+        --index-url https://download.pytorch.org/whl/cu130 \
+    && uv pip install --python /opt/venv/bin/python \
+        --no-build-isolation -e . \
+    && uv pip check --python /opt/venv/bin/python
+
+RUN ATTENTION_BACKEND=fa2 python -m sash.check_install --imports-only
+
+# phase_segmented_sort is loaded through torch.utils.cpp_extension. Compile it
+# now so the runtime can load the cached .so without nvcc or a C++ toolchain.
+RUN mkdir -p /opt/torch-extensions \
+    && TORCH_EXTENSIONS_DIR=/opt/torch-extensions python -c \
+        'from sash.kernels.phase_segmented_sort import prepare_segmented_sort; prepare_segmented_sort()'
+
+
+FROM nvidia/cuda:${CUDA_VERSION}-runtime-${UBUNTU_VERSION} AS runtime
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ARG APP_UID=10001
+ARG APP_GID=10001
+ARG BUILD_PROXY=""
+ARG BUILD_NO_PROXY="localhost,127.0.0.1"
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN if [ -n "${BUILD_PROXY}" ]; then \
+        export HTTP_PROXY="${BUILD_PROXY}" \
+               HTTPS_PROXY="${BUILD_PROXY}" \
+               ALL_PROXY="${BUILD_PROXY}" \
+               http_proxy="${BUILD_PROXY}" \
+               https_proxy="${BUILD_PROXY}" \
+               all_proxy="${BUILD_PROXY}" \
+               NO_PROXY="${BUILD_NO_PROXY}" \
+               no_proxy="${BUILD_NO_PROXY}"; \
+    fi; \
+    apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        libgomp1 \
+        libnuma1 \
+        libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid "${APP_GID}" lumine \
+    && useradd --uid "${APP_UID}" --gid lumine --create-home --shell /bin/bash lumine
+
+ENV PATH=/opt/venv/bin:${PATH} \
+    VIRTUAL_ENV=/opt/venv \
+    CUDA_HOME=/usr/local/cuda \
+    CC=/usr/bin/gcc \
+    CXX=/usr/bin/g++ \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    TORCH_CUDA_ARCH_LIST=12.0 \
+    CUDAARCHS=120 \
+    CUTE_DSL_ARCH=sm_120a \
+    ATTENTION_BACKEND=fa2 \
+    TP_SIZE=1 \
+    MODEL_PATH=/models/Lumine2 \
+    XDG_CACHE_HOME=/app/.install-cache/xdg \
+    HF_HOME=/app/.install-cache/huggingface \
+    TORCH_EXTENSIONS_DIR=/opt/torch-extensions \
+    TRITON_CACHE_DIR=/app/.install-cache/triton \
+    CUDA_CACHE_PATH=/app/.install-cache/cuda \
+    TMPDIR=/app/.install-cache/tmp
+
+COPY --from=builder /opt/python /opt/python
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder --chown=lumine:lumine /opt/torch-extensions /opt/torch-extensions
+COPY --from=builder --chown=lumine:lumine /app/server /app/server
+
+RUN sed -i 's/\r$//' /app/server/start.sh /app/server/install.sh \
+    && chmod +x /app/server/start.sh \
+    && mkdir -p \
+        /app/.install-cache/xdg \
+        /app/.install-cache/huggingface \
+        /app/.install-cache/triton \
+        /app/.install-cache/cuda \
+        /app/.install-cache/tmp \
+        /models \
+    && chown -R lumine:lumine /app /models
+
+USER lumine
+WORKDIR /app/server
+
+STOPSIGNAL SIGTERM
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20m --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+
+ENTRYPOINT ["/bin/bash", "/app/server/start.sh"]
+CMD ["--idle-reset-secs", "3600"]

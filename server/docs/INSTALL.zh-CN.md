@@ -31,6 +31,37 @@ bash start.sh --idle-reset-secs 3600
 
 </details>
 
+<a id="docker"></a>
+
+<details>
+<summary>可选：RTX 5090 / SM120 Docker 镜像</summary>
+
+仓库根目录的 [Dockerfile](../../Dockerfile) 面向 Linux `x86_64`、CUDA 13.3 和 RTX 5090 / SM120。镜像会安装 Python 3.13 与固定版本的服务端依赖，但不会包含模型权重、测试和文档。宿主需要安装 NVIDIA Container Toolkit，并提前下载完整模型。
+
+在仓库根目录构建：
+
+```bash
+docker build --platform linux/amd64 -t lumine2-server:5090 .
+```
+
+运行时只读挂载模型；命名缓存卷用于保留 Triton、CUDA 与 CuTeDSL 编译缓存：
+
+```bash
+docker run -d --name lumine2-server --gpus all \
+  -p 8000:8000 \
+  -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v lumine2-cache:/app/.install-cache \
+  lumine2-server:5090
+```
+
+应用在容器内固定监听 `8000`。如需修改宿主机端口，保持容器端口不变，只修改映射左侧，例如 `-p 18000:8000`；健康检查仍访问容器内部端口。启动过程包含模型加载和内核预热，首次检查前应留出数分钟。
+
+服务端按有界行块流式读取 checkpoint，不会构造完整 CPU 权重字典。大型矩阵会提前读取下一块，FP8 权重通过两遍全局 scale 扫描后直接写入最终设备张量。读取约 18 GB 模型会产生可回收的文件页缓存，因此 cgroup 中可能出现较大的 `file` 计数；排查匿名宿主内存增长时应查看进程的 `RssAnon`。
+
+Server API 不带鉴权。请只在可信网络发布端口，或通过回环绑定、防火墙和 SSH 隧道限制访问。
+
+</details>
+
 <a id="step-1"></a>
 
 ## 1. 确认环境

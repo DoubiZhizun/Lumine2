@@ -172,6 +172,18 @@ bash install.sh --model-path /path/to/model
 bash start.sh --idle-reset-secs 3600
 ```
 
+RTX 5090 主机也可以使用仓库内提供的 CUDA 13.3 容器镜像。请在仓库根目录构建，并在运行时挂载模型；权重不会复制进镜像：
+
+```bash
+docker build --platform linux/amd64 -t lumine2-server:5090 .
+docker run --rm --gpus all -p 8000:8000 \
+  -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v lumine2-cache:/app/.install-cache \
+  lumine2-server:5090
+```
+
+Dockerfile 仅面向 SM120。前置条件和对外端口映射见[Docker 安装说明](server/docs/INSTALL.zh-CN.md#docker)。
+
 在 Windows 端完成 `client/` 安装并打开游戏后，将 `MODEL_API_URL` 指向远端服务器地址与端口：
 
 ```powershell

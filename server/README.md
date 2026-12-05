@@ -33,6 +33,20 @@ If you have a separate Linux GPU host, install and run Server directly on it. Th
 | One Windows laptop or desktop | Linux environment in local WSL2 | `http://localhost:8000` |
 | Windows PC + Linux GPU host | Linux server; no WSL2 | `http://<server-address>:8000` |
 
+### Docker on RTX 5090
+
+The repository root contains an SM120-only Docker image for CUDA 13.3. Build from the repository root, then mount the checkpoint rather than baking it into the image:
+
+```bash
+docker build --platform linux/amd64 -t lumine2-server:5090 .
+docker run --rm --gpus all -p 8000:8000 \
+  -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v lumine2-cache:/app/.install-cache \
+  lumine2-server:5090
+```
+
+The service always listens on port `8000` inside the container. To expose a different host port, change only the first side of `-p`, for example `-p 18000:8000`. The cache volume preserves compiled kernels across container recreation. See [Docker installation](docs/INSTALL.md#docker).
+
 Follow the [server installation guide](docs/INSTALL.md) for setup commands.
 
 </details>
@@ -144,6 +158,8 @@ SASH maintains two timescales of context: **episodic history** holds observation
 
 Defaults retain up to **15 reasoning episodes** and **120 recent frames** (24 seconds at 5 Hz). See [architecture and implementation](docs/ARCHITECTURE.md) for complete update rules, action-only mode and kernels.
 
+Checkpoint weights are loaded through bounded row blocks instead of a complete CPU tensor dictionary. Large matrices are prefetched one block ahead and transferred directly into their final device buffers; FP8 weights use a two-pass global-scale scan so bounded loading preserves the full-tensor quantization result.
+
 <a id="using-the-server"></a>
 <a id="command-line-flags-python--m-sashserver"></a>
 
@@ -172,6 +188,7 @@ server/
 ├── sash/
 │   ├── server.py        HTTP endpoints and sessions
 │   ├── engine.py        Inference engine and model execution
+│   ├── checkpoint_reader.py  Bounded safetensors indexing and prefetch
 │   ├── config.py        Settings and defaults
 │   ├── check_install.py Dependency, kernel and warmup checks
 │   ├── assets/          Prompts and MTP draft vocabularies

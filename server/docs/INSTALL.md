@@ -31,6 +31,37 @@ bash start.sh --idle-reset-secs 3600
 
 </details>
 
+<a id="docker"></a>
+
+<details>
+<summary>Optional: Docker image for RTX 5090 / SM120</summary>
+
+The repository-root [Dockerfile](../../Dockerfile) packages the Server for Linux `x86_64`, CUDA 13.3 and RTX 5090 / SM120 only. It installs Python 3.13 and the pinned application dependencies, but deliberately excludes model weights, tests and documentation. Install the NVIDIA Container Toolkit on the host and download the complete checkpoint before building.
+
+Build from the repository root:
+
+```bash
+docker build --platform linux/amd64 -t lumine2-server:5090 .
+```
+
+Run with the checkpoint mounted read-only. The named cache volume preserves Triton, CUDA and CuTeDSL compilation caches:
+
+```bash
+docker run -d --name lumine2-server --gpus all \
+  -p 8000:8000 \
+  -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v lumine2-cache:/app/.install-cache \
+  lumine2-server:5090
+```
+
+The application listens on port `8000` inside the container. To use another host port, keep the container port unchanged and change only the left side, for example `-p 18000:8000`; the health check still uses the internal port. Startup includes checkpoint loading and kernel warmup, so allow several minutes before treating the first health check as a failure.
+
+Server streams checkpoint tensors in bounded row blocks instead of constructing a complete CPU weight dictionary. Tensors are indexed lazily, large matrices are prefetched one block ahead, and FP8 weights use a two-pass global-scale scan before writing final device tensors. A large but reclaimable `file` component in the container cgroup can remain visible after loading because reading the 18 GB checkpoint populates page cache; use process `RssAnon` when diagnosing anonymous host-memory growth.
+
+The server API has no authentication. Publish it only on a trusted network or bind the host port to loopback/local firewall rules.
+
+</details>
+
 <a id="step-1"></a>
 
 ## 1. Check Environment
