@@ -65,6 +65,26 @@ SETTINGS: tuple[Setting, ...] = (
        "Context length the checkpoint was fine-tuned at; RoPE is in-distribution up to here.",
        "模型微调时的上下文长度；在此长度以内，RoPE 位置编码处于训练分布范围内。",
        advanced=True),
+    _s("WEIGHT_LOAD_BACKEND", "str", "instanttensor", MODEL,
+       "Weight source backend: instanttensor uses unbuffered AIO direct I/O; "
+       "streaming uses the legacy mmap-backed bounded reader.",
+       "权重读取后端：instanttensor 使用无页缓存 AIO 直接 I/O；streaming 使用原有的 "
+       "mmap 有界流式读取器，可用于对照和回退。",
+       choices=("instanttensor", "streaming"), advanced=True),
+    _s("INSTANTTENSOR_BUFFER_MIB", "int", "512", MODEL,
+       "Requested InstantTensor device ring-buffer size in MiB; the library enlarges "
+       "it when one source tensor is larger.",
+       "InstantTensor 设备环形缓冲区的请求大小（MiB）；单个源张量更大时库会自动扩大。",
+       advanced=True),
+    _s("INSTANTTENSOR_CHUNK_MIB", "int", "32", MODEL,
+       "Maximum size of each direct-I/O read request in MiB.",
+       "每次直接 I/O 读取请求的最大大小（MiB）。", advanced=True),
+    _s("INSTANTTENSOR_IO_DEPTH", "int", "4", MODEL,
+       "Maximum number of in-flight direct-I/O requests; also scales pinned host staging.",
+       "并发直接 I/O 请求上限；同时决定 pinned 主机中转缓冲区规模。", advanced=True),
+    _s("INSTANTTENSOR_MAX_FREE_MEM_USAGE", "float", "0.35", MODEL,
+       "Maximum fraction of free GPU memory InstantTensor may request for its ring buffer.",
+       "InstantTensor 环形缓冲区最多可申请的可用 GPU 显存比例。", advanced=True),
     # ── context ──────────────────────────────────────────────────────────────
     _s("ACTION_WINDOW_FRAMES", "int", None, CONTEXT,
        "Frames kept in context, including the current one (default of --action-window-frames; "

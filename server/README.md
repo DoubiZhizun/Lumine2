@@ -33,6 +33,20 @@ If you have a separate Linux GPU host, install and run Server directly on it. Th
 | One Windows laptop or desktop | Linux environment in local WSL2 | `http://localhost:8000` |
 | Windows PC + Linux GPU host | Linux server; no WSL2 | `http://<server-address>:8000` |
 
+### Docker on RTX 5090
+
+The repository root contains an SM120-only Docker image for CUDA 13.3. Build from the repository root, then mount the checkpoint rather than baking it into the image:
+
+```bash
+docker build --platform linux/amd64 -t lumine2-server:5090 .
+docker run --rm --gpus all -p 8000:8000 \
+  -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v lumine2-cache:/app/.install-cache \
+  lumine2-server:5090
+```
+
+The service always listens on port `8000` inside the container. To expose a different host port, change only the first side of `-p`, for example `-p 18000:8000`. The cache volume preserves compiled kernels across container recreation. See [Docker installation](docs/INSTALL.md#docker).
+
 Follow the [server installation guide](docs/INSTALL.md) for setup commands.
 
 </details>
@@ -144,6 +158,8 @@ SASH maintains two timescales of context: **episodic history** holds observation
 
 Defaults retain up to **15 reasoning episodes** and **120 recent frames** (24 seconds at 5 Hz). See [architecture and implementation](docs/ARCHITECTURE.md) for complete update rules, action-only mode and kernels.
 
+Checkpoint weights default to InstantTensor 0.2.3 with its unbuffered `Backend.AIO` direct-I/O path. Tensors are consumed in file order from a reusable GPU ring while each source tensor is quantized and assembled before the next view is yielded; no complete BF16 model is staged in host or device memory. `WEIGHT_LOAD_BACKEND=streaming` retains the mmap-backed bounded reader as an explicit comparison or rollback path.
+
 <a id="using-the-server"></a>
 <a id="command-line-flags-python--m-sashserver"></a>
 
@@ -172,6 +188,8 @@ server/
 ├── sash/
 │   ├── server.py        HTTP endpoints and sessions
 │   ├── engine.py        Inference engine and model execution
+│   ├── checkpoint_reader.py  Bounded safetensors indexing and prefetch
+│   ├── instant_checkpoint.py Unbuffered InstantTensor AIO/O_DIRECT adapter
 │   ├── config.py        Settings and defaults
 │   ├── check_install.py Dependency, kernel and warmup checks
 │   ├── assets/          Prompts and MTP draft vocabularies

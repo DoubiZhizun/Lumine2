@@ -115,6 +115,36 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">131072</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">模型微调时的上下文长度；在此长度以内，RoPE 位置编码处于训练分布范围内。 <em>（高级）</em></td>
     </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">WEIGHT_<wbr>LOAD_<wbr>BACKEND</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">instanttensor</code> | <code style="white-space: normal; overflow-wrap: anywhere;">streaming</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">instanttensor</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">权重读取后端：instanttensor 使用无页缓存 AIO 直接 I/<wbr>O；streaming 使用原有的 mmap 有界流式读取器，可用于对照和回退。 <em>（高级）</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">INSTANTTENSOR_<wbr>BUFFER_<wbr>MIB</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">512</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">InstantTensor 设备环形缓冲区的请求大小（MiB）；单个源张量更大时库会自动扩大。 <em>（高级）</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">INSTANTTENSOR_<wbr>CHUNK_<wbr>MIB</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">32</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">每次直接 I/<wbr>O 读取请求的最大大小（MiB）。 <em>（高级）</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">INSTANTTENSOR_<wbr>IO_<wbr>DEPTH</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">4</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">并发直接 I/<wbr>O 请求上限；同时决定 pinned 主机中转缓冲区规模。 <em>（高级）</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">INSTANTTENSOR_<wbr>MAX_<wbr>FREE_<wbr>MEM_<wbr>USAGE</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">float</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0.35</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">InstantTensor 环形缓冲区最多可申请的可用 GPU 显存比例。 <em>（高级）</em></td>
+    </tr>
   </tbody>
 </table>
 
@@ -200,7 +230,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
 
 ## C. 采样
 
-分别设置目标模型生成思考和动作时的温度与 top-p，可以尝试自行调节以在具体游戏中获得更好的效果；草稿提议温度见 [MTP](#mtp) 章节。
+分别设置目标模型生成思考和动作时的温度与 top-p；草稿提议温度见 [MTP](#mtp) 章节。
 
 ### 常用参数
 

@@ -14,7 +14,8 @@ from sash.kernels.phase_temperature import temperature_from_env, top_p_from_env,
 from sash.kernels.speculative_rng import begin_request as begin_sampling_request
 from sash.kernels.mtp_temperature import temperatures_from_env as mtp_temperatures_from_env, scale_proposal
 from pathlib import Path
-from safetensors.torch import load_file
+from sash.checkpoint_reader import StreamingCheckpoint
+from sash.instant_checkpoint import InstantTensorCheckpoint
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 from causal_conv1d import causal_conv1d_fn
 from sash.kernels.arch_profile import get_arch_profile
@@ -72,10 +73,15 @@ if TP_SIZE > 1 and torch.cuda.is_available():
     torch.cuda.set_device(TP_RANK)
 DTYPE  = torch.bfloat16
 
+
+def _read_json(path):
+    with Path(path).open(encoding="utf-8") as handle:
+        return json.load(handle)
+
+
 # ── geometry (derived from model config) ──────────────────────────────────────
 def _load_geometry(model_path):
-    import json
-    cfg  = json.load(open(Path(model_path) / "config.json"))
+    cfg  = _read_json(Path(model_path) / "config.json")
     lm   = cfg.get("text_config", cfg)
     rope = lm.get("rope_parameters", {})
 
@@ -341,6 +347,184 @@ def gemma_norm(x, w):
 # ── weights ───────────────────────────────────────────────────────────────────
 class W: pass   # plain namespace
 
+_WEIGHT_CHUNK_BYTES = 128 << 20
+
+
+def _to_device(tensor):
+    return tensor.to(device=DEVICE, dtype=DTYPE)
+
+
+def _release_loading_memory() -> None:
+    """Return loader-side allocator pages before graph capture begins."""
+    gc.collect()
+    try:
+        if torch.cuda.is_initialized():
+            torch.cuda.empty_cache()
+    except (RuntimeError, AssertionError):
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            ctypes.CDLL(None).malloc_trim(0)
+        except (AttributeError, OSError):
+            pass
+
+
+def _load_bf16_region(
+    checkpoint: StreamingCheckpoint,
+    key: str,
+    *,
+    row_start: int = 0,
+    row_stop: int | None = None,
+    col_start: int = 0,
+    col_stop: int | None = None,
+):
+    """Load a rank-2 BF16 matrix, or selected region, with bounded staging."""
+    shape = checkpoint.shape(key)
+    if len(shape) != 2:
+        value = checkpoint[key]
+        try:
+            return _to_device(value)
+        finally:
+            del value
+
+    rows, cols = shape
+    row_stop = rows if row_stop is None else int(row_stop)
+    col_stop = cols if col_stop is None else int(col_stop)
+    if not (0 <= row_start <= row_stop <= rows):
+        raise ValueError(f"{key}: invalid row range [{row_start}, {row_stop})")
+    if not (0 <= col_start <= col_stop <= cols):
+        raise ValueError(f"{key}: invalid column range [{col_start}, {col_stop})")
+
+    try:
+        plan = checkpoint.row_plan(
+            key, _WEIGHT_CHUNK_BYTES, start=row_start, stop=row_stop,
+        )
+    except ValueError:
+        plan = None
+
+    out_shape = (row_stop - row_start, col_stop - col_start)
+    source_bytes = (row_stop - row_start) * cols * (
+        plan.dtype.itemsize if plan is not None else DTYPE.itemsize
+    )
+    if plan is None or source_bytes <= _WEIGHT_CHUNK_BYTES:
+        value = checkpoint[key]
+        region = None
+        try:
+            region = value[row_start:row_stop, col_start:col_stop]
+            return _to_device(region)
+        finally:
+            del value
+            if region is not None:
+                del region
+
+    out = torch.empty(out_shape, dtype=DTYPE, device=DEVICE)
+    try:
+        for chunk in checkpoint.iter_rows(
+                key, _WEIGHT_CHUNK_BYTES, start=row_start, stop=row_stop):
+            local_start = chunk.start - row_start
+            local_stop = chunk.stop - row_start
+            region = chunk.data[:, col_start:col_stop]
+            gpu_region = _to_device(region)
+            out[local_start:local_stop].copy_(gpu_region)
+            del region, gpu_region, chunk
+    except BaseException:
+        del out
+        raise
+    return out
+
+
+def _load_fp8_region(
+    checkpoint: StreamingCheckpoint,
+    key: str,
+    *,
+    row_start: int = 0,
+    row_stop: int | None = None,
+    col_start: int = 0,
+    col_stop: int | None = None,
+):
+    """Quantize a matrix with the same global-amax math as ``fp8_quant_w``.
+
+    Large matrices are scanned in bounded row blocks.  The first pass finds the
+    exact global scale; the second pass writes the final FP8 GPU tensor.  This
+    avoids a full FP32 host or device copy while preserving the legacy numerics.
+    """
+    shape = checkpoint.shape(key)
+    if len(shape) != 2:
+        value = checkpoint[key]
+        try:
+            return fp8_quant_w(_to_device(value))
+        finally:
+            del value
+
+    rows, cols = shape
+    row_stop = rows if row_stop is None else int(row_stop)
+    col_stop = cols if col_stop is None else int(col_stop)
+    if not (0 <= row_start <= row_stop <= rows):
+        raise ValueError(f"{key}: invalid row range [{row_start}, {row_stop})")
+    if not (0 <= col_start <= col_stop <= cols):
+        raise ValueError(f"{key}: invalid column range [{col_start}, {col_stop})")
+
+    try:
+        plan = checkpoint.row_plan(
+            key, _WEIGHT_CHUNK_BYTES, start=row_start, stop=row_stop,
+        )
+    except ValueError:
+        plan = None
+
+    out_shape = (row_stop - row_start, col_stop - col_start)
+    source_bytes = (row_stop - row_start) * cols * (
+        plan.dtype.itemsize if plan is not None else DTYPE.itemsize
+    )
+    if plan is None or source_bytes <= _WEIGHT_CHUNK_BYTES:
+        value = checkpoint[key]
+        region = None
+        try:
+            region = value[row_start:row_stop, col_start:col_stop]
+            return fp8_quant_w(_to_device(region))
+        finally:
+            del value
+            if region is not None:
+                del region
+
+    amax = torch.zeros((), dtype=torch.float32, device=DEVICE)
+    finite = torch.ones((), dtype=torch.bool, device=DEVICE)
+    for chunk in checkpoint.iter_rows(
+            key, _WEIGHT_CHUNK_BYTES, start=row_start, stop=row_stop):
+        region = chunk.data[:, col_start:col_stop]
+        gpu_region = _to_device(region)
+        finite.logical_and_(torch.isfinite(gpu_region).all())
+        amax = torch.maximum(amax, gpu_region.float().abs().amax())
+        del region, gpu_region, chunk
+    if not bool(finite.item()):
+        raise ValueError("fp8_quant_w: weight tensor contains inf/NaN")
+
+    amax = amax.clamp(min=1e-12)
+    scale_w = _FP8MAX / amax
+    out = torch.empty(out_shape, dtype=torch.float8_e4m3fn, device=DEVICE)
+    try:
+        for chunk in checkpoint.iter_rows(
+                key, _WEIGHT_CHUNK_BYTES, start=row_start, stop=row_stop):
+            local_start = chunk.start - row_start
+            local_stop = chunk.stop - row_start
+            region = chunk.data[:, col_start:col_stop]
+            gpu_region = _to_device(region)
+            quantized = (
+                gpu_region.float() * scale_w
+            ).clamp(-_FP8MAX, _FP8MAX).to(torch.float8_e4m3fn)
+            out[local_start:local_stop].copy_(quantized)
+            del region, gpu_region, quantized, chunk
+    except BaseException:
+        del out
+        raise
+
+    scale = (
+        (1.0 / scale_w).to(torch.float32)
+        .view(1, 1).expand(1, out_shape[0]).contiguous()
+    )
+    return out, scale
+
+
 def _load_draft_head(w, lm_fp8_full=None, lm_s_full=None, tp_rank: int = 0, tp_size: int = 1):
     """Gather the MTP draft head's shortlist rows out of the full lm_head.
 
@@ -363,7 +547,7 @@ def _load_draft_head(w, lm_fp8_full=None, lm_s_full=None, tp_rank: int = 0, tp_s
     if not p.exists():
         print(f"[draft head] {p} not found — using the full {VOCAB}-row lm_head")
         return
-    meta = json.load(open(p))
+    meta = _read_json(p)
     ids  = meta["ids"]
     if meta.get("vocab") not in (None, VOCAB):
         print(f"[draft head] {p} built for vocab {meta['vocab']} != {VOCAB} — ignoring")
@@ -401,7 +585,7 @@ def _load_reasoning_draft_head(w, src_fp8, src_s, tp_rank: int = 0, tp_size: int
         p = config.ROOT / p
     if not p.exists():
         return
-    meta = json.load(open(p))
+    meta = _read_json(p)
     ids = meta["ids"]
     if meta.get("vocab") not in (None, VOCAB):
         print(f"[reasoning draft head] {p} built for vocab {meta['vocab']} != {VOCAB} — ignoring")
@@ -429,14 +613,426 @@ def _load_reasoning_draft_head(w, src_fp8, src_s, tp_rank: int = 0, tp_size: int
     print(f"[reasoning draft head] shortlist K={len(ids)} "
           f"({w.reason_draft_lm_fp8.numel()/1e6:.1f} MB vs {src_fp8.numel()/1e6:.0f} MB full)")
 
+
+def _load_weights_instanttensor(path, tp_rank: int, tp_size: int):
+    """Consume one ordered AIO stream and retain only final device weights."""
+    buffer_size = config.get_int("INSTANTTENSOR_BUFFER_MIB") << 20
+    chunk_size = config.get_int("INSTANTTENSOR_CHUNK_MIB") << 20
+    io_depth = config.get_int("INSTANTTENSOR_IO_DEPTH")
+    max_free_mem_usage = config.get_float("INSTANTTENSOR_MAX_FREE_MEM_USAGE")
+
+    processed = {}
+    vit_config = None
+    embed_key = "model.language_model.embed_tokens.weight"
+    lm_key = "lm_head.weight"
+
+    with InstantTensorCheckpoint(
+        path,
+        device=torch.device(DEVICE),
+        buffer_size=buffer_size,
+        chunk_size=chunk_size,
+        io_depth=io_depth,
+        max_free_mem_usage=max_free_mem_usage,
+    ) as checkpoint:
+        source_keys = set(checkpoint.keys())
+        has_lm_head = lm_key in source_keys
+        if any(key.startswith("model.visual.") for key in source_keys):
+            cfg = _read_json(Path(path) / "config.json")
+            vit_config = cfg.get("vision_config")
+            if not vit_config:
+                raise ValueError("Vision weights are present but config.json has no vision_config")
+
+        def own_bf16(tensor):
+            return tensor.to(device=DEVICE, dtype=DTYPE).clone()
+
+        def source_bf16(tensor):
+            return tensor.to(device=DEVICE, dtype=DTYPE)
+
+        def shard_rows_1d(tensor):
+            if tp_size == 1:
+                return tensor
+            rows = tensor.shape[0] // tp_size
+            return tensor[tp_rank * rows : (tp_rank + 1) * rows]
+
+        def fp8_rows(tensor):
+            return fp8_quant_w(source_bf16(shard_rows_1d(tensor)))
+
+        def fp8_cols(tensor):
+            if tp_size == 2:
+                cols = tensor.shape[1] // tp_size
+                tensor = tensor[:, tp_rank * cols : (tp_rank + 1) * cols]
+            return fp8_quant_w(source_bf16(tensor))
+
+        def shard_cols(tensor):
+            if tp_size != 2:
+                return tensor
+            cols = tensor.shape[1] // tp_size
+            return tensor[:, tp_rank * cols : (tp_rank + 1) * cols]
+
+        def process_language_layer(layer_index: int, tail: str, tensor):
+            if not 0 <= layer_index < N_LAYERS:
+                raise ValueError(f"Invalid language layer index {layer_index}")
+            key = f"model.language_model.layers.{layer_index}.{tail}"
+            if tail in ("input_layernorm.weight", "post_attention_layernorm.weight"):
+                processed[key] = own_bf16(tensor)
+            elif tail == "mlp.gate_proj.weight":
+                processed[key] = fp8_rows(tensor)
+            elif tail == "mlp.up_proj.weight":
+                processed[key] = fp8_rows(tensor)
+            elif tail == "mlp.down_proj.weight":
+                processed[key] = fp8_cols(tensor)
+            elif layer_index in ATTN_LAYERS:
+                if tail in ("self_attn.q_proj.weight", "self_attn.k_proj.weight",
+                            "self_attn.v_proj.weight"):
+                    processed[key] = fp8_rows(tensor)
+                elif tail == "self_attn.o_proj.weight":
+                    processed[key] = fp8_cols(tensor)
+                elif tail in ("self_attn.q_norm.weight", "self_attn.k_norm.weight"):
+                    processed[key] = own_bf16(tensor)
+                else:
+                    return
+            else:
+                if tail == "linear_attn.conv1d.weight":
+                    value = shard_gdn_qkv(
+                        tensor.squeeze(1), DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM,
+                        tp_rank, tp_size,
+                    )
+                    processed[key] = own_bf16(value)
+                    del value
+                elif tail in ("linear_attn.A_log", "linear_attn.dt_bias"):
+                    processed[key] = own_bf16(shard_rows_1d(tensor))
+                elif tail == "linear_attn.norm.weight":
+                    processed[key] = own_bf16(tensor)
+                elif tail == "linear_attn.in_proj_qkv.weight":
+                    value = shard_gdn_qkv(
+                        tensor, DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM,
+                        tp_rank, tp_size,
+                    )
+                    processed[key] = fp8_quant_w(source_bf16(value))
+                    del value
+                elif tail in ("linear_attn.in_proj_z.weight",
+                              "linear_attn.in_proj_b.weight",
+                              "linear_attn.in_proj_a.weight"):
+                    processed[key] = fp8_rows(tensor)
+                elif tail == "linear_attn.out_proj.weight":
+                    processed[key] = fp8_cols(tensor)
+                else:
+                    return
+
+        def process_mtp(tail: str, tensor):
+            key = "mtp." + tail
+            if tail in ("pre_fc_norm_hidden.weight", "pre_fc_norm_embedding.weight",
+                        "layers.0.input_layernorm.weight",
+                        "layers.0.post_attention_layernorm.weight",
+                        "layers.0.self_attn.q_norm.weight",
+                        "layers.0.self_attn.k_norm.weight", "norm.weight"):
+                processed[key] = own_bf16(tensor)
+            elif tail == "fc.weight":
+                processed[key] = fp8_quant_w(source_bf16(tensor))
+            elif tail in ("layers.0.self_attn.q_proj.weight",
+                          "layers.0.self_attn.k_proj.weight",
+                          "layers.0.self_attn.v_proj.weight",
+                          "layers.0.mlp.gate_proj.weight",
+                          "layers.0.mlp.up_proj.weight"):
+                processed[key] = fp8_rows(tensor)
+            elif tail in ("layers.0.self_attn.o_proj.weight",
+                          "layers.0.mlp.down_proj.weight"):
+                processed[key] = fp8_cols(tensor)
+            else:
+                return
+
+        if vit_config is not None:
+            vit_heads = int(vit_config["num_heads"])
+            vit_hidden = int(vit_config["hidden_size"])
+            shard_vit = (
+                tp_size == 2
+                and config.get_bool("TP2_SHARD_VIT")
+                and vit_heads % tp_size == 0
+                and (vit_hidden // tp_size) % 16 == 0
+            )
+            vit_head_dim = vit_hidden // vit_heads
+        else:
+            shard_vit = False
+            vit_head_dim = 0
+
+        def process_visual(tail: str, tensor):
+            key = "model.visual." + tail
+            if tail in ("patch_embed.proj.weight", "patch_embed.proj.bias",
+                        "pos_embed.weight"):
+                processed[key] = own_bf16(tensor)
+                return
+            if tail == "merger.norm.weight" or tail == "merger.norm.bias":
+                processed[key] = own_bf16(tensor)
+                return
+            if tail == "merger.linear_fc1.weight":
+                processed[key] = fp8_quant_w_tensor(source_bf16(tensor))
+                return
+            if tail == "merger.linear_fc2.weight":
+                processed[key] = fp8_quant_w_tensor(source_bf16(tensor))
+                return
+            if tail in ("merger.linear_fc1.bias", "merger.linear_fc2.bias"):
+                processed[key] = own_bf16(tensor)
+                return
+
+            parts = tail.split(".")
+            if len(parts) < 4 or parts[0] != "blocks":
+                return
+            block_tail = ".".join(parts[2:])
+            if block_tail in ("norm1.weight", "norm1.bias", "norm2.weight", "norm2.bias"):
+                processed[key] = own_bf16(tensor)
+            elif block_tail == "attn.qkv.weight":
+                value = shard_vit_qkv(
+                    tensor, vit_heads, vit_head_dim, tp_rank, tp_size,
+                ) if shard_vit else tensor
+                processed[key] = fp8_quant_w_tensor(source_bf16(value))
+                if value is not tensor:
+                    del value
+            elif block_tail == "attn.qkv.bias":
+                value = shard_vit_qkv(
+                    tensor, vit_heads, vit_head_dim, tp_rank, tp_size,
+                ) if shard_vit else tensor
+                processed[key] = own_bf16(value)
+                if value is not tensor:
+                    del value
+            elif block_tail == "attn.proj.weight":
+                value = shard_cols(tensor)
+                processed[key] = fp8_quant_w_tensor(source_bf16(value))
+                if value is not tensor:
+                    del value
+            elif block_tail == "attn.proj.bias":
+                processed[key] = own_bf16(tensor)
+            elif block_tail in ("mlp.linear_fc1.weight", "mlp.linear_fc2.weight"):
+                start, stop = vit_fc1_slice(tensor.shape[0], tp_rank, tp_size) \
+                    if block_tail == "mlp.linear_fc1.weight" \
+                    else vit_fc1_slice(tensor.shape[1], tp_rank, tp_size)
+                value = tensor[start:stop] if block_tail.endswith("fc1.weight") \
+                    else tensor[:, start:stop]
+                processed[key] = fp8_quant_w_tensor(source_bf16(value))
+                del value
+            elif block_tail in ("mlp.linear_fc1.bias", "mlp.linear_fc2.bias"):
+                if block_tail.endswith("fc1.bias"):
+                    start, stop = vit_fc1_slice(tensor.shape[0], tp_rank, tp_size)
+                    value = tensor[start:stop]
+                    processed[key] = own_bf16(value)
+                    del value
+                else:
+                    processed[key] = own_bf16(tensor)
+            else:
+                return
+
+        for key, tensor in checkpoint.tensors():
+            if key == embed_key:
+                processed[key] = own_bf16(tensor)
+                if not has_lm_head:
+                    processed[lm_key] = fp8_quant_w(source_bf16(tensor))
+            elif key == lm_key:
+                processed[key] = fp8_quant_w(source_bf16(tensor))
+            elif key == "model.language_model.norm.weight":
+                processed[key] = own_bf16(tensor)
+            elif key.startswith("model.language_model.layers."):
+                parts = key.split(".")
+                layer_index = int(parts[3])
+                tail = ".".join(parts[4:])
+                process_language_layer(layer_index, tail, tensor)
+            elif key.startswith("mtp."):
+                process_mtp(key[len("mtp."):], tensor)
+            elif key.startswith("model.visual."):
+                process_visual(key[len("model.visual."):], tensor)
+            else:
+                del tensor
+                continue
+            del tensor
+
+    w = _assemble_instanttensor_weights(processed, vit_config, tp_rank, tp_size)
+    if processed:
+        raise RuntimeError(f"Unassembled checkpoint tensors: {sorted(processed)}")
+    return w
+
+
+def _assemble_instanttensor_weights(processed, vit_config, tp_rank: int, tp_size: int):
+    """Assemble the existing runtime namespace from final, independent GPU tensors."""
+    def take(key):
+        try:
+            return processed.pop(key)
+        except KeyError:
+            raise RuntimeError(f"Checkpoint is missing required tensor {key}") from None
+
+    embed_key = "model.language_model.embed_tokens.weight"
+    lm_key = "lm_head.weight"
+
+    w = W()
+    w.tp_rank = tp_rank
+    w.tp_size = tp_size
+    w.embed = take(embed_key)
+    w.norm = take("model.language_model.norm.weight")
+    lm_fp8_full, lm_s_full = take(lm_key)
+    if tp_size == 2:
+        v_half = VOCAB // 2
+        w.lm_fp8 = lm_fp8_full[tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
+        w.lm_s = lm_s_full[:, tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
+        if config.get_bool("ACTION_GRAMMAR") and config.get_bool("GRAMMAR_SPARSE_HEAD"):
+            w._lm_fp8_cpu = lm_fp8_full.cpu()
+            w._lm_s_cpu = lm_s_full.cpu()
+    else:
+        w.lm_fp8, w.lm_s = lm_fp8_full, lm_s_full
+    _load_draft_head(w, lm_fp8_full, lm_s_full, tp_rank=tp_rank, tp_size=tp_size)
+    del lm_fp8_full, lm_s_full
+
+    w.layers = []
+    for i in range(N_LAYERS):
+        lp = f"model.language_model.layers.{i}."
+        lw = W()
+        lw.norm1 = take(lp + "input_layernorm.weight")
+        lw.norm2 = take(lp + "post_attention_layernorm.weight")
+        gate_fp8, gate_s = take(lp + "mlp.gate_proj.weight")
+        up_fp8, up_s = take(lp + "mlp.up_proj.weight")
+        lw.gateup_fp8 = torch.cat([gate_fp8, up_fp8], dim=0)
+        lw.gateup_s = torch.cat([gate_s, up_s], dim=1)
+        del gate_fp8, gate_s, up_fp8, up_s
+        lw.down_fp8, lw.down_s = take(lp + "mlp.down_proj.weight")
+        if i in ATTN_LAYERS:
+            ap = lp + "self_attn."
+            q_fp8, q_s = take(ap + "q_proj.weight")
+            k_fp8, k_s = take(ap + "k_proj.weight")
+            v_fp8, v_s = take(ap + "v_proj.weight")
+            lw.qkv_fp8 = torch.cat([q_fp8, k_fp8, v_fp8], dim=0)
+            lw.qkv_s = torch.cat([q_s, k_s, v_s], dim=1)
+            del q_fp8, q_s, k_fp8, k_s, v_fp8, v_s
+            lw.o_fp8, lw.o_s = take(ap + "o_proj.weight")
+            lw.qn = take(ap + "q_norm.weight")
+            lw.kn = take(ap + "k_norm.weight")
+        else:
+            dp = lp + "linear_attn."
+            lw.conv_w = take(dp + "conv1d.weight")
+            lw.A_log = take(dp + "A_log")
+            lw.dt = take(dp + "dt_bias")
+            lw.normw = take(dp + "norm.weight")
+            qkv_fp8, qkv_s = take(dp + "in_proj_qkv.weight")
+            z_fp8, z_s = take(dp + "in_proj_z.weight")
+            b_fp8, b_s = take(dp + "in_proj_b.weight")
+            a_fp8, a_s = take(dp + "in_proj_a.weight")
+            lw.in_fp8 = torch.cat([qkv_fp8, z_fp8, b_fp8, a_fp8], dim=0)
+            lw.in_s = torch.cat([qkv_s, z_s, b_s, a_s], dim=1)
+            lw.in_split = (qkv_fp8.shape[0], z_fp8.shape[0], b_fp8.shape[0])
+            del qkv_fp8, qkv_s, z_fp8, z_s, b_fp8, b_s, a_fp8, a_s
+            lw.out_fp8, lw.out_s = take(dp + "out_proj.weight")
+        w.layers.append(lw)
+
+    mp = "mtp."
+    w.mtp = W()
+    w.mtp.pre_fc_norm_h = take(mp + "pre_fc_norm_hidden.weight")
+    w.mtp.pre_fc_norm_e = take(mp + "pre_fc_norm_embedding.weight")
+    w.mtp.fc_fp8, w.mtp.fc_s = take(mp + "fc.weight")
+    w.mtp.norm1 = take(mp + "layers.0.input_layernorm.weight")
+    w.mtp.norm2 = take(mp + "layers.0.post_attention_layernorm.weight")
+    mq_fp8, mq_s = take(mp + "layers.0.self_attn.q_proj.weight")
+    mk_fp8, mk_s = take(mp + "layers.0.self_attn.k_proj.weight")
+    mv_fp8, mv_s = take(mp + "layers.0.self_attn.v_proj.weight")
+    w.mtp.qkv_fp8 = torch.cat([mq_fp8, mk_fp8, mv_fp8], dim=0)
+    w.mtp.qkv_s = torch.cat([mq_s, mk_s, mv_s], dim=1)
+    del mq_fp8, mq_s, mk_fp8, mk_s, mv_fp8, mv_s
+    w.mtp.o_fp8, w.mtp.o_s = take(mp + "layers.0.self_attn.o_proj.weight")
+    w.mtp.qn = take(mp + "layers.0.self_attn.q_norm.weight")
+    w.mtp.kn = take(mp + "layers.0.self_attn.k_norm.weight")
+    mgate_fp8, mgate_s = take(mp + "layers.0.mlp.gate_proj.weight")
+    mup_fp8, mup_s = take(mp + "layers.0.mlp.up_proj.weight")
+    w.mtp.gateup_fp8 = torch.cat([mgate_fp8, mup_fp8], dim=0)
+    w.mtp.gateup_s = torch.cat([mgate_s, mup_s], dim=1)
+    del mgate_fp8, mgate_s, mup_fp8, mup_s
+    w.mtp.down_fp8, w.mtp.down_s = take(mp + "layers.0.mlp.down_proj.weight")
+    w.mtp.norm = take(mp + "norm.weight")
+
+    if vit_config is None:
+        w.vit = None
+        return w
+
+    vp = "model.visual."
+    w.vit = W()
+    w.vit.hidden = int(vit_config["hidden_size"])
+    w.vit.heads = int(vit_config["num_heads"])
+    w.vit.depth = int(vit_config["depth"])
+    w.vit.merge = int(vit_config["spatial_merge_size"])
+    w.vit.tp_sharded = (
+        tp_size == 2
+        and config.get_bool("TP2_SHARD_VIT")
+        and w.vit.heads % tp_size == 0
+        and ((w.vit.hidden // tp_size) % 16 == 0)
+    )
+    w.vit.local_heads = w.vit.heads // tp_size if w.vit.tp_sharded else w.vit.heads
+    w.vit.patch_w = take(vp + "patch_embed.proj.weight").flatten(1)
+    w.vit.patch_b = take(vp + "patch_embed.proj.bias")
+    w.vit.pos_emb = take(vp + "pos_embed.weight")
+    w.vit.blocks = []
+    for i in range(w.vit.depth):
+        bp = vp + f"blocks.{i}."
+        vb = W()
+        vb.n1w = take(bp + "norm1.weight")
+        vb.n1b = take(bp + "norm1.bias")
+        vb.n2w = take(bp + "norm2.weight")
+        vb.n2b = take(bp + "norm2.bias")
+        vb.qkv_fp8, vb.qkv_s = take(bp + "attn.qkv.weight")
+        vb.qkv_b = take(bp + "attn.qkv.bias")
+        vb.proj_fp8, vb.proj_s = take(bp + "attn.proj.weight")
+        vb.proj_b = take(bp + "attn.proj.bias")
+        vb.fc1_fp8, vb.fc1_s = take(bp + "mlp.linear_fc1.weight")
+        vb.fc1_b = take(bp + "mlp.linear_fc1.bias")
+        vb.fc2_fp8, vb.fc2_s = take(bp + "mlp.linear_fc2.weight")
+        vb.fc2_b = take(bp + "mlp.linear_fc2.bias")
+        pad_k = ((vb.fc2_fp8.shape[1] + 127) // 128) * 128
+        if pad_k > vb.fc2_fp8.shape[1]:
+            vb.fc2_fp8 = F.pad(vb.fc2_fp8, (0, pad_k - vb.fc2_fp8.shape[1])).contiguous()
+        w.vit.blocks.append(vb)
+    mp2 = vp + "merger."
+    w.vit.mn_w = take(mp2 + "norm.weight")
+    w.vit.mn_b = take(mp2 + "norm.bias")
+    w.vit.mfc1_fp8, w.vit.mfc1_s = take(mp2 + "linear_fc1.weight")
+    w.vit.mfc1_b = take(mp2 + "linear_fc1.bias")
+    w.vit.mfc2_fp8, w.vit.mfc2_s = take(mp2 + "linear_fc2.weight")
+    w.vit.mfc2_b = take(mp2 + "linear_fc2.bias")
+    return w
+
+
 def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     tp_size = TP_SIZE if tp_size is None else int(tp_size)
     tp_rank = TP_RANK if tp_rank is None else int(tp_rank)
-    sd = {}
-    for shard in sorted(Path(path).glob("*.safetensors")):
-        sd.update(load_file(shard, device="cpu"))
-    def t(key): return sd[key].to(DTYPE).to(DEVICE)
-    def q(key): return fp8_quant_w(sd[key].to(DTYPE).to(DEVICE))
+    backend = config.get_str("WEIGHT_LOAD_BACKEND")
+    weights = None
+    try:
+        if backend == "instanttensor":
+            weights = _load_weights_instanttensor(path, tp_rank, tp_size)
+        elif backend == "streaming":
+            with StreamingCheckpoint(path) as checkpoint:
+                print(
+                    f"[weights] backend=streaming mmap tensors={len(checkpoint)} "
+                    f"shards={checkpoint.num_shards} "
+                    f"block={_WEIGHT_CHUNK_BYTES >> 20}MiB",
+                    flush=True,
+                )
+                weights = _load_weights_from_checkpoint(
+                    checkpoint, path, tp_rank=tp_rank, tp_size=tp_size,
+                )
+        else:
+            raise ValueError(
+                f"WEIGHT_LOAD_BACKEND={backend!r}; use 'instanttensor' or 'streaming'"
+            )
+    finally:
+        _release_loading_memory()
+    return weights
+
+
+def _load_weights_from_checkpoint(
+    checkpoint: StreamingCheckpoint,
+    model_path,
+    *,
+    tp_rank: int,
+    tp_size: int,
+):
+    def t(key):
+        return _load_bf16_region(checkpoint, key)
+
+    def q(key):
+        return _load_fp8_region(checkpoint, key)
+
     def slice0(x):
         if tp_size == 1:
             return x
@@ -448,17 +1044,31 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         n = x.shape[1] // tp_size
         return x[:, tp_rank * n : (tp_rank + 1) * n].contiguous()
     def q_row_shard(key):
-        return fp8_quant_w(slice0(sd[key]).to(DTYPE).to(DEVICE))
+        rows = checkpoint.shape(key)[0]
+        local_rows = rows // tp_size
+        start = tp_rank * local_rows
+        stop = start + local_rows
+        return _load_fp8_region(checkpoint, key, row_start=start, row_stop=stop)
     def q_col_shard(key):
-        return fp8_quant_w(slice1(sd[key]).to(DTYPE).to(DEVICE))
+        cols = checkpoint.shape(key)[1]
+        local_cols = cols // tp_size
+        start = tp_rank * local_cols
+        stop = start + local_cols
+        return _load_fp8_region(checkpoint, key, col_start=start, col_stop=stop)
 
     w        = W()
     w.tp_rank = tp_rank
     w.tp_size = tp_size
-    w.embed  = t("model.language_model.embed_tokens.weight")
+    w.embed  = _load_bf16_region(
+        checkpoint, "model.language_model.embed_tokens.weight",
+    )
     w.norm   = t("model.language_model.norm.weight")
-    lm_key   = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
-    lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE))
+    lm_key   = (
+        "lm_head.weight"
+        if "lm_head.weight" in checkpoint
+        else "model.language_model.embed_tokens.weight"
+    )
+    lm_fp8_full, lm_s_full = _load_fp8_region(checkpoint, lm_key)
     if tp_size == 2:
         v_half = VOCAB // 2
         w.lm_fp8 = lm_fp8_full[tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
@@ -481,6 +1091,7 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         up_fp8,   up_s   = q_row_shard(lp + "mlp.up_proj.weight")
         lw.gateup_fp8 = torch.cat([gate_fp8, up_fp8], dim=0)
         lw.gateup_s   = torch.cat([gate_s,   up_s  ], dim=1)
+        del gate_fp8, gate_s, up_fp8, up_s
         lw.down_fp8, lw.down_s = q_col_shard(lp + "mlp.down_proj.weight")
         if i in ATTN_LAYERS:
             ap = lp + "self_attn."
@@ -490,27 +1101,53 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
             # Merge Q/K/V into one matmul; per-column scale_b preserves individual scales.
             lw.qkv_fp8 = torch.cat([q_fp8, k_fp8, v_fp8], dim=0)
             lw.qkv_s   = torch.cat([q_s,   k_s,   v_s  ], dim=1)
+            del q_fp8, q_s, k_fp8, k_s, v_fp8, v_s
             lw.o_fp8, lw.o_s = q_col_shard(ap + "o_proj.weight")
             lw.qn = t(ap + "q_norm.weight")
             lw.kn = t(ap + "k_norm.weight")
         else:
             dp = lp + "linear_attn."
-            lw.conv_w   = shard_gdn_qkv(
-                sd[dp + "conv1d.weight"].squeeze(1), DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size
-            ).to(DTYPE).to(DEVICE)
-            lw.A_log    = slice0(sd[dp + "A_log"]).to(DTYPE).to(DEVICE)
-            lw.dt       = slice0(sd[dp + "dt_bias"]).to(DTYPE).to(DEVICE)
+            conv_source = checkpoint[dp + "conv1d.weight"]
+            conv_weight = None
+            try:
+                conv_weight = shard_gdn_qkv(
+                    conv_source.squeeze(1), DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM,
+                    tp_rank, tp_size,
+                )
+                lw.conv_w = _to_device(conv_weight)
+            finally:
+                del conv_source
+                if conv_weight is not None:
+                    del conv_weight
+            alog_source = checkpoint[dp + "A_log"]
+            try:
+                lw.A_log = _to_device(slice0(alog_source))
+            finally:
+                del alog_source
+            dt_source = checkpoint[dp + "dt_bias"]
+            try:
+                lw.dt = _to_device(slice0(dt_source))
+            finally:
+                del dt_source
             lw.normw    = t(dp + "norm.weight")
-            qkv_sharded = shard_gdn_qkv(
-                sd[dp + "in_proj_qkv.weight"], DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size
-            )
-            qkv_fp8, qkv_s = fp8_quant_w(qkv_sharded.to(DTYPE).to(DEVICE))
+            qkv_source = checkpoint[dp + "in_proj_qkv.weight"]
+            qkv_sharded = None
+            try:
+                qkv_sharded = shard_gdn_qkv(
+                    qkv_source, DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size,
+                )
+                qkv_fp8, qkv_s = fp8_quant_w(_to_device(qkv_sharded))
+            finally:
+                del qkv_source
+                if qkv_sharded is not None:
+                    del qkv_sharded
             z_fp8,   z_s   = q_row_shard(dp + "in_proj_z.weight")
             b_fp8,   b_s   = q_row_shard(dp + "in_proj_b.weight")
             a_fp8,   a_s   = q_row_shard(dp + "in_proj_a.weight")
             lw.in_fp8 = torch.cat([qkv_fp8, z_fp8, b_fp8, a_fp8], dim=0)
             lw.in_s   = torch.cat([qkv_s,   z_s,   b_s,   a_s  ], dim=1)
             lw.in_split = (qkv_fp8.shape[0], z_fp8.shape[0], b_fp8.shape[0])
+            del qkv_fp8, qkv_s, z_fp8, z_s, b_fp8, b_s, a_fp8, a_s
             lw.out_fp8, lw.out_s  = q_col_shard(dp + "out_proj.weight")
         w.layers.append(lw)
 
@@ -528,6 +1165,7 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     mv_fp8, mv_s = q_row_shard(ap + "v_proj.weight")
     w.mtp.qkv_fp8 = torch.cat([mq_fp8, mk_fp8, mv_fp8], dim=0)
     w.mtp.qkv_s   = torch.cat([mq_s,   mk_s,   mv_s  ], dim=1)
+    del mq_fp8, mq_s, mk_fp8, mk_s, mv_fp8, mv_s
     w.mtp.o_fp8, w.mtp.o_s  = q_col_shard(ap + "o_proj.weight")
     w.mtp.qn                 = t(ap + "q_norm.weight")
     w.mtp.kn                 = t(ap + "k_norm.weight")
@@ -535,14 +1173,15 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     mup_fp8,   mup_s   = q_row_shard(mp + "layers.0.mlp.up_proj.weight")
     w.mtp.gateup_fp8 = torch.cat([mgate_fp8, mup_fp8], dim=0)
     w.mtp.gateup_s   = torch.cat([mgate_s,   mup_s  ], dim=1)
+    del mgate_fp8, mgate_s, mup_fp8, mup_s
     w.mtp.down_fp8, w.mtp.down_s = q_col_shard(mp + "layers.0.mlp.down_proj.weight")
     w.mtp.norm               = t(mp + "norm.weight")
 
     # ── ViT weights (present when model has a vision encoder) ────────────────
     vp = "model.visual."
-    if any(k.startswith(vp) for k in sd):
-        import json
-        vcfg         = json.load(open(Path(path) / "config.json")).get("vision_config", {})
+    if any(k.startswith(vp) for k in checkpoint):
+        with (Path(model_path) / "config.json").open(encoding="utf-8") as config_file:
+            vcfg = json.load(config_file).get("vision_config", {})
         w.vit        = W()
         w.vit.hidden = vcfg["hidden_size"]        # 768 (0.8B) or 1152 (9B)
         w.vit.heads  = vcfg["num_heads"]          # 12 or 16
@@ -557,9 +1196,21 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         w.vit.tp_sharded = shard_vit
         w.vit.local_heads = w.vit.heads // tp_size if shard_vit else w.vit.heads
         vit_hd = w.vit.hidden // w.vit.heads
-        w.vit.patch_w = sd[vp+"patch_embed.proj.weight"].to(DTYPE).to(DEVICE).flatten(1)  # [hidden, 3*T*P*P]
-        w.vit.patch_b = sd[vp+"patch_embed.proj.bias"].to(DTYPE).to(DEVICE)
-        w.vit.pos_emb = sd[vp+"pos_embed.weight"].to(DTYPE).to(DEVICE)   # [2304, hidden]
+        patch_source = checkpoint[vp+"patch_embed.proj.weight"]
+        try:
+            w.vit.patch_w = _to_device(patch_source).flatten(1)  # [hidden, 3*T*P*P]
+        finally:
+            del patch_source
+        patch_bias = checkpoint[vp+"patch_embed.proj.bias"]
+        try:
+            w.vit.patch_b = _to_device(patch_bias)
+        finally:
+            del patch_bias
+        pos_embed = checkpoint[vp+"pos_embed.weight"]
+        try:
+            w.vit.pos_emb = _to_device(pos_embed)   # [2304, hidden]
+        finally:
+            del pos_embed
         w.vit.blocks  = []
         qt = fp8_quant_w_tensor
         for i in range(w.vit.depth):
@@ -567,37 +1218,79 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
             vb.n1w = t(bp+"norm1.weight"); vb.n1b = t(bp+"norm1.bias")
             vb.n2w = t(bp+"norm2.weight"); vb.n2b = t(bp+"norm2.bias")
             if shard_vit:
-                qkv_w = shard_vit_qkv(sd[bp+"attn.qkv.weight"], w.vit.heads, vit_hd, tp_rank, tp_size)
-                qkv_b = shard_vit_qkv(sd[bp+"attn.qkv.bias"], w.vit.heads, vit_hd, tp_rank, tp_size)
-                proj_w = slice1(sd[bp+"attn.proj.weight"])
-                fc1_full = sd[bp+"mlp.linear_fc1.weight"]
-                fc1_b_full = sd[bp+"mlp.linear_fc1.bias"]
-                fc2_full = sd[bp+"mlp.linear_fc2.weight"]
-                s0, s1 = vit_fc1_slice(fc1_full.shape[0], tp_rank, tp_size)
-                fc1_w = fc1_full[s0:s1].contiguous()
-                fc1_b = fc1_b_full[s0:s1].contiguous()
-                fc2_w = fc2_full[:, s0:s1].contiguous()
-                vb.qkv_fp8, vb.qkv_s = qt(qkv_w.to(DEVICE)); vb.qkv_b = qkv_b.to(DTYPE).to(DEVICE)
-                vb.proj_fp8, vb.proj_s = qt(proj_w.to(DEVICE)); vb.proj_b = t(bp+"attn.proj.bias")
-                vb.fc1_fp8, vb.fc1_s = qt(fc1_w.to(DEVICE)); vb.fc1_b = fc1_b.to(DTYPE).to(DEVICE)
-                vb.fc2_fp8, vb.fc2_s = qt(fc2_w.to(DEVICE)); vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
+                qkv_weight = checkpoint[bp+"attn.qkv.weight"]
+                qkv_source_b = checkpoint[bp+"attn.qkv.bias"]
+                proj_source = checkpoint[bp+"attn.proj.weight"]
+                fc1_full = checkpoint[bp+"mlp.linear_fc1.weight"]
+                fc1_b_full = checkpoint[bp+"mlp.linear_fc1.bias"]
+                fc2_full = checkpoint[bp+"mlp.linear_fc2.weight"]
+                qkv_w = qkv_b = proj_w = None
+                fc1_w = fc1_b = fc2_w = None
+                try:
+                    qkv_w = shard_vit_qkv(
+                        qkv_weight, w.vit.heads, vit_hd, tp_rank, tp_size,
+                    )
+                    qkv_b = shard_vit_qkv(
+                        qkv_source_b, w.vit.heads, vit_hd, tp_rank, tp_size,
+                    )
+                    proj_w = slice1(proj_source)
+                    s0, s1 = vit_fc1_slice(fc1_full.shape[0], tp_rank, tp_size)
+                    fc1_w = fc1_full[s0:s1].contiguous()
+                    fc1_b = fc1_b_full[s0:s1].contiguous()
+                    fc2_w = fc2_full[:, s0:s1].contiguous()
+                    vb.qkv_fp8, vb.qkv_s = qt(_to_device(qkv_w))
+                    vb.qkv_b = _to_device(qkv_b)
+                    vb.proj_fp8, vb.proj_s = qt(_to_device(proj_w))
+                    vb.proj_b = t(bp+"attn.proj.bias")
+                    vb.fc1_fp8, vb.fc1_s = qt(_to_device(fc1_w))
+                    vb.fc1_b = _to_device(fc1_b)
+                    vb.fc2_fp8, vb.fc2_s = qt(_to_device(fc2_w))
+                    vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
+                finally:
+                    del qkv_weight, qkv_source_b, proj_source
+                    del fc1_full, fc1_b_full, fc2_full
+                    del qkv_w, qkv_b, proj_w, fc1_w, fc1_b, fc2_w
             else:
-                vb.qkv_fp8, vb.qkv_s = qt(sd[bp+"attn.qkv.weight"].to(DEVICE)); vb.qkv_b = t(bp+"attn.qkv.bias")
-                vb.proj_fp8, vb.proj_s = qt(sd[bp+"attn.proj.weight"].to(DEVICE)); vb.proj_b = t(bp+"attn.proj.bias")
-                vb.fc1_fp8, vb.fc1_s = qt(sd[bp+"mlp.linear_fc1.weight"].to(DEVICE)); vb.fc1_b = t(bp+"mlp.linear_fc1.bias")
-                vb.fc2_fp8, vb.fc2_s = qt(sd[bp+"mlp.linear_fc2.weight"].to(DEVICE)); vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
+                for source_key, fp8_attr, scale_attr in (
+                    ("attn.qkv.weight", "qkv_fp8", "qkv_s"),
+                    ("attn.proj.weight", "proj_fp8", "proj_s"),
+                    ("mlp.linear_fc1.weight", "fc1_fp8", "fc1_s"),
+                    ("mlp.linear_fc2.weight", "fc2_fp8", "fc2_s"),
+                ):
+                    source = checkpoint[bp + source_key]
+                    try:
+                        fp8_value, scale_value = qt(_to_device(source))
+                    finally:
+                        del source
+                    setattr(vb, fp8_attr, fp8_value)
+                    setattr(vb, scale_attr, scale_value)
+                    del fp8_value, scale_value
+                vb.qkv_b = t(bp+"attn.qkv.bias")
+                vb.proj_b = t(bp+"attn.proj.bias")
+                vb.fc1_b = t(bp+"mlp.linear_fc1.bias")
+                vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
             pad_k = ((vb.fc2_fp8.shape[1] + 127) // 128) * 128
             if pad_k > vb.fc2_fp8.shape[1]:
                 vb.fc2_fp8 = F.pad(vb.fc2_fp8, (0, pad_k - vb.fc2_fp8.shape[1])).contiguous()
             w.vit.blocks.append(vb)
         mp2 = vp + "merger."
         w.vit.mn_w   = t(mp2+"norm.weight");           w.vit.mn_b   = t(mp2+"norm.bias")
-        w.vit.mfc1_fp8, w.vit.mfc1_s = qt(sd[mp2+"linear_fc1.weight"].to(DEVICE)); w.vit.mfc1_b = t(mp2+"linear_fc1.bias")
-        w.vit.mfc2_fp8, w.vit.mfc2_s = qt(sd[mp2+"linear_fc2.weight"].to(DEVICE)); w.vit.mfc2_b = t(mp2+"linear_fc2.bias")
+        merger_source = checkpoint[mp2+"linear_fc1.weight"]
+        try:
+            w.vit.mfc1_fp8, w.vit.mfc1_s = qt(_to_device(merger_source))
+        finally:
+            del merger_source
+        w.vit.mfc1_b = t(mp2+"linear_fc1.bias")
+        merger_source = checkpoint[mp2+"linear_fc2.weight"]
+        try:
+            w.vit.mfc2_fp8, w.vit.mfc2_s = qt(_to_device(merger_source))
+        finally:
+            del merger_source
+        w.vit.mfc2_b = t(mp2+"linear_fc2.bias")
     else:
         w.vit = None
 
-    del sd; gc.collect()
+    gc.collect()
     return w
 
 # ── per-request state ─────────────────────────────────────────────────────────

@@ -115,6 +115,36 @@ Checkpoint location, KV cache capacity and the context length used during fine-t
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">131072</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Context length the checkpoint was fine-tuned at; RoPE is in-distribution up to here. <em>(advanced)</em></td>
     </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">WEIGHT_<wbr>LOAD_<wbr>BACKEND</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">instanttensor</code> | <code style="white-space: normal; overflow-wrap: anywhere;">streaming</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">instanttensor</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Weight source backend: instanttensor uses unbuffered AIO direct I/<wbr>O; streaming uses the legacy mmap-backed bounded reader. <em>(advanced)</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">INSTANTTENSOR_<wbr>BUFFER_<wbr>MIB</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">512</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Requested InstantTensor device ring-buffer size in MiB; the library enlarges it when one source tensor is larger. <em>(advanced)</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">INSTANTTENSOR_<wbr>CHUNK_<wbr>MIB</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">32</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Maximum size of each direct-I/<wbr>O read request in MiB. <em>(advanced)</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">INSTANTTENSOR_<wbr>IO_<wbr>DEPTH</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">4</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Maximum number of in-flight direct-I/<wbr>O requests; also scales pinned host staging. <em>(advanced)</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">INSTANTTENSOR_<wbr>MAX_<wbr>FREE_<wbr>MEM_<wbr>USAGE</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">float</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0.35</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Maximum fraction of free GPU memory InstantTensor may request for its ring buffer. <em>(advanced)</em></td>
+    </tr>
   </tbody>
 </table>
 
@@ -200,7 +230,7 @@ Action-frame windows, retained thoughts and cache maintenance. Frame counts here
 
 ## C. Sampling
 
-Target-model temperature and top-p settings for thoughts and actions. You can try adjusting them yourself for better results in a particular game. Draft proposal temperatures are listed under [MTP](#mtp).
+Target-model temperature and top-p settings for thoughts and actions. Draft proposal temperatures are listed under [MTP](#mtp).
 
 ### Common Settings
 

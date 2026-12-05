@@ -41,6 +41,7 @@ The figures illustrate **reasoning mode**, which is enabled by default. In **act
 
 ## Execution Stack
 
+- **Unbuffered checkpoint streaming** (`sash/instant_checkpoint.py`, `sash/engine.py`): the default path pins `instanttensor==0.2.3` and requests only `Backend.AIO`, whose Linux AIO reads use `O_DIRECT`. Tensors arrive in safetensors file order as reusable GPU-ring views; each is quantized or copied into independent final storage before the next view is requested. Model shards therefore bypass the page cache, pinned staging is released after loading, and no complete BF16 checkpoint is staged. The legacy mmap bounded reader (`sash/checkpoint_reader.py`) remains available through `WEIGHT_LOAD_BACKEND=streaming`.
 - **Arch-aware FP8 & Portable BF16 KV / Attention** (`sash/kernels/arch_profile.py`, `sash/kernels/kv_backend.py`):
   - **SM120 Blackwell (`paged_fp8`)**: Unconditional FP8 E4M3 (`float8_e4m3fn`) paged-HND KV cache (`sash/kernels/paged_kv.py`), vendored CuTeDSL FP8 TMA paged split-KV prefill (`sash/kernels/sm120_fmha.py`, `sash/kernels/sm120_fmha_prefill_fp8_tma.py` + `paged_kv.merge_split_kv`), and fused `T=4` decode attention (`paged_kv.fused_decode_attn_fp8_paged`).
   - **SM90 Hopper (`sm90_fp8_kv`)**: Wave-aligned contiguous FP8 E4M3 KV cache (`sash/kernels/sm90_fp8_kv.py`) with native TMA FP8 WGMMA prefill / FA3 (`ATTENTION_BACKEND=fa3`), Split-KV `T=4` decode, and fused FP8 ViT (`sash/kernels/vit_fp8.py`). Other GPUs use FlashAttention-2 (`ATTENTION_BACKEND=fa2`); the backend is chosen explicitly in `sash/kernels/attention_backend.py` and never falls back silently.
@@ -57,6 +58,8 @@ The figures illustrate **reasoning mode**, which is enabled by default. In **act
 | Location | Role |
 |---|---|
 | [sash/server.py](../sash/server.py) · [sash/engine.py](../sash/engine.py) | HTTP/session handling; model loading, prefill and speculative decode |
+| [sash/checkpoint_reader.py](../sash/checkpoint_reader.py) | Shard indexing, bounded row reads and one-block checkpoint prefetch |
+| [sash/instant_checkpoint.py](../sash/instant_checkpoint.py) | Pinned InstantTensor 0.2.3 adapter for unbuffered AIO/O_DIRECT streaming |
 | [sash/config.py](../sash/config.py) · [sash/check_install.py](../sash/check_install.py) | Settings registry; dependency, kernel and warmup checks |
 | [sash/assets/](../sash/assets/) | Training prompt and MTP draft vocabularies |
 | [sash/protocol/](../sash/protocol/) | Action grammar, output validation, action-only decoding and episodic history |

@@ -33,6 +33,20 @@ Server 通过 [CUDA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/index.ht
 | 同机 · Windows 笔记本或台式机 | 本机 WSL2 的 Linux 环境 | `http://localhost:8000` |
 | 分机 · Windows + Linux GPU 主机 | Linux 服务器，无需 WSL2 | `http://<服务器地址>:8000` |
 
+### RTX 5090 使用 Docker
+
+仓库根目录提供面向 SM120、CUDA 13.3 的 Docker 镜像。请从仓库根目录构建，并在运行时挂载模型，不要把权重打进镜像：
+
+```bash
+docker build --platform linux/amd64 -t lumine2-server:5090 .
+docker run --rm --gpus all -p 8000:8000 \
+  -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v lumine2-cache:/app/.install-cache \
+  lumine2-server:5090
+```
+
+服务在容器内固定监听 `8000`。如需修改宿主机对外端口，只改 `-p` 左侧，例如 `-p 18000:8000`。缓存卷可保留重新创建容器后的编译内核缓存。详见 [Docker 安装说明](docs/INSTALL.zh-CN.md#docker)。
+
 具体安装步骤见[服务端安装指南](docs/INSTALL.zh-CN.md)。
 
 </details>
@@ -144,6 +158,8 @@ SASH 将上下文分成两个时间尺度：**情节历史**保存跨越数分�
 
 默认保留最多 **15 个推理片段**与 **120 帧近期历史**（5 Hz 下为 24 秒）。完整更新规则、纯动作模式与内核实现见[架构与实现](docs/ARCHITECTURE.zh-CN.md)。
 
+服务端默认使用 InstantTensor 0.2.3 的无缓冲 `Backend.AIO` 直接 I/O。张量按文件顺序从可复用的 GPU 环形缓冲区中消费，并在下一个视图产生前完成量化与布局组装；不会暂存完整 BF16 模型的 CPU 或 GPU 副本。`WEIGHT_LOAD_BACKEND=streaming` 保留原有 mmap 有界读取器，便于对照和显式回退。
+
 <a id="using-the-server"></a>
 <a id="command-line-flags-python--m-sashserver"></a>
 
@@ -172,6 +188,8 @@ server/
 ├── sash/
 │   ├── server.py        HTTP 接口与会话管理
 │   ├── engine.py        推理引擎与模型执行
+│   ├── checkpoint_reader.py  有界 safetensors 索引与预取
+│   ├── instant_checkpoint.py InstantTensor AIO/O_DIRECT 无缓冲适配器
 │   ├── config.py        配置与默认值
 │   ├── check_install.py 依赖、内核与预热检查
 │   ├── assets/          提示词与 MTP 草稿词表
