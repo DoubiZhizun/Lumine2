@@ -23,7 +23,7 @@ Based on user fork main `ff7a377922ff1f8510bcc21fb90b88a098ffe0e5`, delivered on
 | Hard kill boundary | SIGKILL left W/Shift/left held, as expected: it is not automatic key-up. A new trusted client acquired the owner lock and explicit `--release-inputs` cleared the private held-input ledger; guest state confirmed release. |
 | Independent lifecycle | User-facing client build/start-probe/stop/remove/release scripts passed. VM container identity and guest boot time remained unchanged. Client update did not reboot Windows. |
 | VM shutdown and persistence | `vm.sh stop` used normal Windows shutdown; `start` reused existing data. A new test file survived this explicit VM-only restart and was removed afterward. Repeated start on a running VM only reports status. |
-| Basic console | Host loopback noVNC: unauthenticated 401, existing private credentials authenticated 200. Reach via existing SSH forwarding. New LAN relay/firewall rules not installed; RDP login not tested. |
+| Basic console | Initial loopback noVNC: unauthenticated 401, existing private credentials authenticated 200; SSH forwarding available. Subsequently, the user authorized the restricted LAN relay described below; no firewall change. RDP login not tested. |
 | Cleanup | No synthetic guest process/files, running client or temporary frames left at delivery. Windows remains available, client stopped. No scheduled task, policy bypass or host manager created. |
 | Original host services | HAPI/SSH/Tailscale path and original services preserved; workstation health snapshot ok. GPU stayed on the host, so no VFIO handoff/recovery was performed in this phase. |
 
@@ -31,11 +31,19 @@ Based on user fork main `ff7a377922ff1f8510bcc21fb90b88a098ffe0e5`, delivered on
 
 The original MSDM table was mounted read-only during an explicit normal shutdown/start experiment. Windows could see the firmware key, but installation through the licensing API did not succeed. The captured managed exception code was `0x80131500`; Windows remained Professional, unactivated (LicenseStatus 5, status reason `0xC004F034`). The underlying edition/license mismatch or eligibility reason was **not established**, and the generic exception must not be treated as proof of a Home-only key. The key was not printed, exported into Git/images, or placed in command arguments. The base configuration without MSDM mount was restored by normal guest shutdown/start. This is nonblocking.
 
-## Capacity and next user action
+## Launcher and nested-game import / 启动器与嵌套游戏复制
 
-At verification, guest C: volume was 218.81 GiB total with **186.19 GiB free**; host had about 288.32 GiB real free space. Free space changes over time. Measure the actual source game size G first. Conservatively reserving 60 GiB for updates and 10 GiB for Windows leaves room for G of about 116.19 GiB; a larger source needs a fresh capacity assessment before copying. No disk expansion is authorized by this result.
+The earlier desktop-only snapshot had 186.19 GiB free on C:. The user subsequently uploaded the complete source `E:\miHoYo Launcher` tree through SCP and chose the original 220 GiB system disk for both Windows and the game. The 40–60 GiB update reserve is advisory; it is not a proven requirement for this copy. No system disk expansion or recovery partition change was performed.
 
-Guest destination: **`C:\Games\Genshin Impact Game`**. Follow the [copy/launcher verification guide](GAME-TRANSFER.md) / [中文复制指导](GAME-TRANSFER.zh-CN.md). The source PC/share/channel has not been inspected or changed, and no game data was copied. The official launcher may still need patches and runtimes.
+- **Destination:** `C:\Games\miHoYo Launcher`; launcher `launcher.exe`; game `games\Genshin Impact Game\YuanShen.exe` under that root.
+- **Copied:** 8,732 files, 152,568,707,371 bytes (142.09 GiB). The direct streaming phase completed successfully in **725.1 seconds (12 minutes 5 seconds)**, about 199.6 MiB/s averaged over the remaining data. This excludes earlier preparation and the initial 0.75 GiB transfer.
+- **No full-file verification:** the user explicitly requested direct copying without SHA256. Earlier 823 files/800,310,495 bytes had been transferred with hashes to a temporary G: disk; they were copied back to C: before the direct remainder. The whole tree has not been rehashed or checked by the official launcher.
+- **Capacity after copying:** C: 218.81 GiB total / **39.63 GiB free**; host **138.60 GiB free**. Free space changes over time. If a future update needs more, assess host space and the recovery partition before expanding.
+- **Only the original disk is attached:** the temporary G: disk was detached after normal Windows shutdown/start. Its small allocated rollback image remains offline; it does not reserve another 300 GiB of physical storage.
+- **Staging and cleanup:** Ubuntu staging contains no files after the authorized per-batch reclamation. Original source PC files were not touched. The temporary authenticated bridge listener, non-root loopback relay and private guest transfer configuration were removed. No persistent transfer service was installed.
+- **LAN console follow-up:** a separately authorized host relay exposes the existing authenticated console only on the home LAN subnet. HTTP 401/200, WebSocket 101/RFB and source restriction were checked on the host; access from a second physical LAN computer has not been independently tested. No QMP/QGA/RDP was exposed.
+
+文件已复制到C盘，启动器入口为 `C:\Games\miHoYo Launcher\launcher.exe`，定位已有原神时选择 `C:\Games\miHoYo Launcher\games\Genshin Impact Game`。按用户要求未运行整套哈希或官方资源校验，也未启动游戏/模型闭环。启动器可能仍需重新定位原E盘路径、自更新或补运行库；相关操作和完整复制命令见 [English guide](GAME-TRANSFER.md) / [中文指南](GAME-TRANSFER.zh-CN.md)。
 
 **Unverified:** Genshin launch/anti-cheat, passed-through GPU display/capture, an end-to-end model request/action game loop, long-running game performance, repeatable GPU switching, RDP login and the skipped Windows installer cases. QMP/noVNC captures the virtual display only. A separate real GPU capture path is required before claiming control of a passed-through game.
 

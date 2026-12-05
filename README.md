@@ -24,6 +24,8 @@ The client also runs in a separate **Ubuntu 24.04 CPU-only container**, controll
 
 Start with [Linux installation](client/docs/INSTALL.md#linux-qemu), [QEMU deployment](deploy/qemu/README.md), and the [acceptance record](deploy/qemu/ACCEPTANCE.md). Phase 1 covers virtual-display desktop capture and QMP input. **QMP/noVNC does not capture a passed-through GPU. Genshin, anti-cheat, GPU game capture, and model gameplay are not validated by desktop tests.** The model endpoint is supplied privately; no server redeployment is required.
 
+The [launcher transfer guide](deploy/qemu/GAME-TRANSFER.md) also supports importing an existing SCP staging directory into the guest C: drive in streaming batches, without per-file SHA256.
+
 ## Overview
 
 - **First Agent to Complete Full AAA Main Storylines:** Completes the entire main storylines of *Cyberpunk 2077* (**23.7 h**, faster than the average human player) and *Marvel’s Spider-Man 2* (**~23 h**) autonomously from start to finish. Starting from a fresh account, it completes the Mondstadt storyline of *Genshin Impact* in **14.3 h** (Adventure Rank 19) and levels a new *World of Warcraft* character to **Level 31 in 21 h**.

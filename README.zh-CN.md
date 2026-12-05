@@ -24,6 +24,8 @@ client 现在支持独立的 **Ubuntu 24.04 CPU 容器**，通过 QMP 控制已�
 
 见 [Linux 安装](client/docs/INSTALL.zh-CN.md#linux-qemu)、[QEMU 部署](deploy/qemu/README.zh-CN.md)和[实际验收记录](deploy/qemu/ACCEPTANCE.md)。第一阶段覆盖虚拟显示桌面截图与 QMP 键鼠。**QMP/noVNC 不会采集直通 GPU 画面；Windows 桌面验收不代表原神、反作弊、独显游戏取图或模型游戏闭环通过。** 模型地址由私有配置提供，不需要重新部署 server。
 
+[启动器复制指南](deploy/qemu/GAME-TRANSFER.zh-CN.md)也提供将已有 SCP 暂存分批直拷到客体 C 盘的命令，不做逐文件 SHA256。
+
 ## 总览
 
 - **首个完整通关现代 3A 游戏主线的智能体：** 全程自主通关《赛博朋克 2077》完整主线（**23.7 小时**，快于人类玩家平均通关时长）及《漫威蜘蛛侠 2》完整主线（**约 23 小时**）。《原神》从零号新档出发 **14.3 小时**完成蒙德完整主线（冒险等阶 19）；《魔兽世界》新号 **21 小时**练至 31 级。
