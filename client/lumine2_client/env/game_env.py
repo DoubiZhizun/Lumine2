@@ -388,7 +388,7 @@ class GeneralGameEnv(gym.Env):
     def step(self, action, *, keep_inputs=None):
         """Execute every slice of one batch, optionally keeping inputs held.
 
-        No observation is captured here; the coordinator in run.py takes its
+        No observation is captured here; the evaluation pipeline takes its
         own frames. Only the action worker owns input state while a batch is
         executing. keep_inputs is called only after every slice succeeds; if
         it is absent or returns False, all inputs are released here.

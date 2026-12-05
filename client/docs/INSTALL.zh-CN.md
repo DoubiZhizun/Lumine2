@@ -54,7 +54,7 @@ client/scripts/client.sh stop
 
 QMP评测自动选择相对指针，保证移动和按钮进入同一设备，停止后恢复原模式；受保护的指针记录可在SIGKILL后由 `client.sh release` 恢复，见[配置](CONFIGURATION.zh-CN.md#linux-qemu)。可选[本机SPICE原生窗口](../../deploy/qemu/README.zh-CN.md#native-local-console)与client生命周期独立。
 
-更新取图代码后须重建client镜像。QMP观察现按需采集；日志包含采集耗时，帧龄从请求开始保守计时。见[取图计时](CONFIGURATION.zh-CN.md#linux-qemu)。
+更新取图代码后须重建client镜像。QMP观察现由推理线程按需采集，与绝对截止时间驱动的动作执行并行；日志包含采集耗时，帧龄从请求开始保守计时。见[取图计时](CONFIGURATION.zh-CN.md#linux-qemu)。
 
 ### 每秒吞吐记录（Linux/QMP）
 

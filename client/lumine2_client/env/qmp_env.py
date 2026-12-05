@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import string
+import threading
 import time
 import uuid
 
@@ -170,6 +171,9 @@ class QMPGameEnv(GeneralGameEnv):
         self._local_frame = self._frame_dir / self._frame_name
         self._guest_frame = str(guest / self._frame_name)
         self._capture_duration_ms = None
+        self._next_slice_deadline = None
+        self._slice_clock_thread = None
+        self._action_clock_rebases = 0
         self._closed_qmp = False
         # Advisory process lock survives neither exit nor container deletion.
         self._owner = (Path(qmp_socket).parent / 'lumine-input.lock').open('a')
@@ -234,6 +238,41 @@ class QMPGameEnv(GeneralGameEnv):
         frame, metadata = super().observe()
         metadata['observation_capture_duration_ms'] = self._capture_duration_ms
         return frame, metadata
+
+    def step(self, action, *, keep_inputs=None):
+        # One monotonic 30-Hz clock covers all six slices, including checks,
+        # input RPCs and waits. Each batch starts a new 200-ms window so a
+        # late reply cannot shorten its first slice to recover the old phase.
+        # Native Windows retains its existing timer.
+        now = time.monotonic()
+        self._action_clock_rebases = 0
+        self._next_slice_deadline = now + self.action_duration
+        self._slice_clock_thread = threading.get_ident()
+        try:
+            return super().step(action, keep_inputs=keep_inputs)
+        finally:
+            self._slice_clock_thread = None
+
+    def _execute_one_step(self, action):
+        now = time.monotonic()
+        if self._next_slice_deadline <= now:
+            self._next_slice_deadline = now + self.action_duration
+            self._action_clock_rebases += 1
+        try:
+            return super()._execute_one_step(action)
+        finally:
+            self._next_slice_deadline += self.action_duration
+
+    def _wait(self, seconds):
+        if self._slice_clock_thread == threading.get_ident():
+            now = time.monotonic()
+            if self._next_slice_deadline <= now:
+                # An expensive input/check overran a slot. Give this action
+                # a full new interval rather than bursting through old ones.
+                self._next_slice_deadline = now + self.action_duration
+                self._action_clock_rebases += 1
+            seconds = self._next_slice_deadline - now
+        return super()._wait(seconds)
 
     def reset(self, seed=None, options=None):
         self._check_stop()

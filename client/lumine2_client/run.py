@@ -66,6 +66,8 @@ def _execute_batch(game, action, timing, release_keys, next_response=None):
         game.step(action, keep_inputs=successor_ready)
     finally:
         timing.update(action_finished_at_unix=time.time(), action_finished_monotonic=time.perf_counter())
+        if hasattr(game, '_action_clock_rebases'):
+            timing['action_clock_rebases'] = game._action_clock_rebases
         timing["action_target_duration_ms"] = len(action) * game.action_duration * 1000
         timing["action_overrun_ms"] = max(0, (
             timing["action_finished_monotonic"] - timing["action_started_monotonic"]
@@ -104,16 +106,33 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             logger.submit(record, record["observation_index"] + 1, action_index)
             records.popleft()
 
-    def submit_observation():
-        nonlocal requests
+    def capture_observation(index):
         game._check_stop()
         obs, metadata = game.observe()
-        observations[requests] = dict(metadata, request_queued_at_unix=time.time(), instruction=instruction)
-        future = inference_executor.submit(
-            infer_action, model_client, obs,
-            instruction, {"role": "system", "content": system_prompt},
-            requests, process_frame, parse_output,
-        )
+        observations[index] = dict(metadata, request_queued_at_unix=time.time(), instruction=instruction)
+        return obs
+
+    def capture_and_infer(index):
+        # QMP capture and HTTP share the existing inference worker. The
+        # coordinator can dispatch the current action while this fresh frame
+        # is captured, instead of adding capture time between action batches.
+        obs = capture_observation(index)
+        return infer_action(model_client, obs, instruction,
+                            {"role": "system", "content": system_prompt},
+                            index, process_frame, parse_output)
+
+    def submit_observation():
+        nonlocal requests
+        if args.backend == "qmp":
+            future = inference_executor.submit(capture_and_infer, requests)
+        else:
+            # Keep native Windows observation/dispatch ordering unchanged.
+            obs = capture_observation(requests)
+            future = inference_executor.submit(
+                infer_action, model_client, obs,
+                instruction, {"role": "system", "content": system_prompt},
+                requests, process_frame, parse_output,
+            )
         requests += 1
         return future
 
@@ -192,9 +211,9 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
 
             if pending is None and executing is None:
                 # An early reply waits for the current batch to finish. A late
-                # reply ends the idle wait immediately. In both cases sample
-                # NOW, before dispatching the returned action, not at reply
-                # arrival or batch completion if the other is still pending.
+                # reply ends the idle wait immediately. Queue the next
+                # observation now: QMP captures in the inference worker,
+                # overlapping the returned action; Windows samples here.
                 if (args.max_steps == 0 or requests < args.max_steps) and retry.remaining() == 0:
                     if recovery_record is not None:
                         # Both workers are idle; no request or action can race

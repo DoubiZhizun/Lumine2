@@ -54,7 +54,7 @@ Six-slice batches target 200 ms. Distinguish response latency, batch execution/h
 
 QMP automatically selects a relative pointer for evaluation so movement and buttons reach the same device, then restores the prior mode when stopping. The protected pointer recovery record survives SIGKILL and is handled by `client.sh release`; see [configuration](CONFIGURATION.md#linux-qemu). A [native local SPICE window](../../deploy/qemu/README.md#native-local-console) is available independently of client lifecycle.
 
-Rebuild the client image after updating the capture code. QMP observations now capture on demand; logs include capture duration and conservatively timestamp frame age from request start. See [capture timing](CONFIGURATION.md#linux-qemu).
+Rebuild the client image after updating the capture code. QMP observations now capture on demand in the inference worker, overlapping action execution on an absolute-deadline input clock; logs include capture duration and conservatively timestamp frame age from request start. See [capture timing](CONFIGURATION.md#linux-qemu).
 
 ### Exact per-second throughput recording (Linux/QMP)
 

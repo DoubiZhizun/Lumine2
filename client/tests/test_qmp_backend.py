@@ -220,6 +220,41 @@ class BackendTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):env.observe()
         self.assertEqual(env.frame_num,1)
 
+    def clock_env(self,clock):
+        env=QMPGameEnv.__new__(QMPGameEnv)
+        env.__dict__.update(self.make_env().__dict__)
+        env._next_slice_deadline=None;env._slice_clock_thread=None
+        env._action_clock_rebases=0
+        def check():clock[0]+=.001;return False
+        env._assert_game_focus=check
+        class Timer:
+            def wait(self,seconds,stop):clock[0]+=seconds;return False
+        env._action_timer=Timer()
+        return env
+
+    def test_qmp_absolute_slots_include_checks_without_shortening_late_batches(self):
+        clock=[0.0];env=self.clock_env(clock)
+        with patch('lumine2_client.env.qmp_env.time.monotonic',side_effect=lambda:clock[0]):
+            env.step([((0,0,0),[])]*6)
+            self.assertAlmostEqual(clock[0],.201,places=6)  # Final safety check.
+            clock[0]+=.025  # A late reply must still receive a full batch.
+            env.step([((0,0,0),[])]*6)
+        self.assertAlmostEqual(clock[0],.427,places=6)
+        self.assertEqual(env._action_clock_rebases,0)
+
+    def test_qmp_missed_slots_rebase_instead_of_bursting_stale_actions(self):
+        clock=[0.0];env=self.clock_env(clock);events=[]
+        def move(dx,dy):
+            if not events:clock[0]+=.09
+            events.append(clock[0]);return True
+        env.inputs.move_mouse=move
+        with patch('lumine2_client.env.qmp_env.time.monotonic',side_effect=lambda:clock[0]):
+            env.step([((1,0,0),[])]*6)
+        self.assertEqual(len(events),6)
+        self.assertGreaterEqual(env._action_clock_rebases,1)
+        self.assertTrue(all(b-a>=.03 for a,b in zip(events,events[1:])))
+        self.assertGreater(clock[0],.28)
+
     def test_logging_does_not_keep_nested_frames_without_opt_in(self):
         out=io.StringIO(); logger=StepLogger(out,record_frames=False,console_enabled=False)
         logger.submit({'processed_frame':'sensitive','reasoning_history':[{'processed_frame':'sensitive'}]},0,0)
