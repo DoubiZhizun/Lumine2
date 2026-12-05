@@ -6,7 +6,7 @@
 
 ## 资源和启动准备
 
-交付的桌面验收配置是 **4 vCPU / 4 GiB guest RAM**，容器 6 GiB、不加容器 swap、512 PID、256 MiB shm；不是游戏资源验收。后续游戏候选 8 vCPU / 8 GiB 客体、约 9.5–10 GiB 容器上限，须先检查实际可用内存、swap 压力、原业务峰值和磁盘，给宿主/人工控制面保留余量。上限不等于预留，不能把全部 CPU/RAM 分给 Windows。
+交付的桌面验收配置是 **4 vCPU / 4 GiB guest RAM**，容器 6 GiB、不加容器 swap、512 PID、256 MiB shm；不是游戏资源验收。手动游戏配置现为8 vCPU / 6 GiB客体、8 GiB容器上限，须先检查实际可用内存、swap 压力、原业务峰值和磁盘，给宿主/人工控制面保留余量。上限不等于预留，不能把全部 CPU/RAM 分给 Windows。
 
 持久契约是 **220 GiB qcow2**：`storage/data.qcow2` 连同原 `windows_secure.vars`、`windows_secure.tpm`、固件 ROM、MAC 与其他元数据一起保留。容器不存在不代表获准重装。首次切换部署前先正常关机，在私有目录备份小型身份/配置文件；qcow2 checkpoint 不包括 TPM/NVRAM。不要将旧磁盘快照与不匹配的 TPM/NVRAM 混合恢复。删除、替换、扩盘或改分区需另行核对方案。
 
@@ -66,7 +66,7 @@ python3 deploy/qemu/qga.py
 
 可选本机窗口通过私有Unix套接字显示 **QEMU虚拟帧缓冲**。Windows把NVIDIA渲染的游戏呈现在该虚拟屏上时，窗口可以显示，沿用此前VirtIO游戏取图路径；独立NVIDIA输出仍须其他采集链。当前容器没有GTK/SDL，本机查看器使用已编译的SPICE支持，无须重编QEMU或安装客体显示驱动。
 
-在Linux桌面安装发行版的 `spice-client-gtk`，其中包含原生 `spicy` 查看器（本机Ubuntu验证0.42-4build1）。先停止client、保存Windows工作并 **正常关闭Windows**，再在私有 `runtime.env` 加入 `WINDOWS_VM_LOCAL_CONSOLE=spice`（默认 `off`），然后：
+在Linux桌面安装发行版的 `spice-client-gtk`，其中包含原生 `spicy` 查看器（本机Ubuntu验证0.42-4build1）。启动脚本仅为该查看器设置 `GDK_BACKEND=x11`，Wayland桌面须有现成XWayland显示；不改变整个桌面会话。先停止client、保存Windows工作并 **正常关闭Windows**，再在私有 `runtime.env` 加入 `WINDOWS_VM_LOCAL_CONSOLE=spice`（默认 `off`），然后：
 
 ```bash
 export LUMINE_VM_ENV=/absolute/private/runtime.env
@@ -85,9 +85,13 @@ deploy/qemu/local-console.sh stop
 
 撤回通道时先停本机窗口与client、保存工作，正常关Windows，设 `WINDOWS_VM_LOCAL_CONSOLE=off` 后再启动。保留原磁盘/TPM/固件和GPU配置，不重装或重新绑定驱动。只关窗口会保留私有服务通道，方便重新打开。
 
+若只有本机窗口消失，先看 `journalctl --user -u lumine-local-console.service --since today`。GTK 3.24.52的Wayland事件源在非阻塞flush返回EAGAIN时打印 `Error flushing display: Resource temporarily unavailable` 并直接以状态1退出。仅查看器使用X11可绕过此分支，不新增自动重启器。依据[GTK源码](https://github.com/GNOME/gtk/blob/3.24.52/gdk/wayland/gdkeventsource.c#L59-L63)和[Wayland flush语义](https://wayland.freedesktop.org/docs/html/apb.html)。transient unit被回收后可能显示LoadState=not-found和默认Result=success，以journal中保留的实际退出状态为准。
+
+若Windows和client也退出，应检查容器状态及内核OOM记录，不把它当作同一种查看器错误。宿主全局OOM可在QEMU未达到容器上限时杀掉它。本机约16GB物理内存，原8GiB客体经历该故障后经用户同意降为6GiB，容器上限现为8GiB；重启前核对真实宿主余量和swap压力。不要用增大容器上限处理全局OOM，不清理客体身份/磁盘或自动交接GPU。[实际故障与恢复](ACCEPTANCE.md)分别记录两类问题。
+
 ## 手动选择游戏资源配置
 
-`compose.game.yaml` 增加 **8 vCPU / 8 GiB 客体内存**、**8 CPU / 10 GiB 容器上限**及两个准确的 VFIO PCI function，保留原磁盘、固件、TPM、虚拟显示、认证和私有管理socket。基础定义仍为4核/4GiB。
+`compose.game.yaml` 增加 **8 vCPU / 6 GiB 客体内存**、**8 CPU / 8 GiB 容器上限**及两个准确的 VFIO PCI function，保留原磁盘、固件、TPM、虚拟显示、认证和私有管理socket。基础定义仍为4核/4GiB。
 
 先按宿主规范取得明确交接授权，正常停止冲突的GPU消费者、将核实的两个function绑定到 `vfio-pci`，再在私有 `runtime.env` 设置（地址/组号以本机实际值为准）：
 
@@ -98,7 +102,7 @@ WINDOWS_VM_AUDIO_PCI=0000:01:00.1
 WINDOWS_VM_VFIO_GROUP=16
 ```
 
-`vm.sh` 据此选择叠加配置。启动已停止的游戏VM前要求宿主可用内存至少10GiB，核对只有这两个设备的准确隔离组、已绑定VFIO、设备节点和完整原盘/身份状态。脚本不会自行停止宿主服务或绑定PCI；填写这些值不等于获得宿主交接授权。若VM已经运行，`start` 只报告状态，不自动重建，应另查实际资源。
+`vm.sh` 据此选择叠加配置。启动已停止的游戏VM前要求宿主可用内存至少8GiB，核对只有这两个设备的准确隔离组、已绑定VFIO、设备节点和完整原盘/身份状态。脚本不会自行停止宿主服务或绑定PCI；填写这些值不等于获得宿主交接授权。若VM已经运行，`start` 只报告状态，不自动重建，应另查实际资源。
 
 `vm.sh stop` **只正常关闭Windows，不归还显卡、不恢复宿主模型**。要回基础桌面，先停client和Windows，按宿主已记录的人工恢复步骤归还原驱动/override/电源状态和服务，恢复 `WINDOWS_VM_PROFILE=desktop` 后启动Windows，并验证宿主GPU服务。不改BIOS/GRUB，不删除storage，不解绑仍运行客体的显卡。本机一次性交接状态和回退工具留在私有目录，这份配置不是自动模式管理器。
 

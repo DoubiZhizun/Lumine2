@@ -27,7 +27,7 @@ client 现在支持独立的 **Ubuntu 24.04 CPU 容器**，通过 QMP 控制已�
 后续[原神实景短测](deploy/qemu/ACCEPTANCE.md#live-genshin)已验证实际呈现在VirtIO的1080p游戏画面可短时控制；长期游戏表现和独立NVIDIA输出采集仍未验收。
 
 [启动器复制指南](deploy/qemu/GAME-TRANSFER.zh-CN.md)也提供将已有 SCP 暂存分批直拷到客体 C 盘的命令，不做逐文件 SHA256。
-可选[手动游戏配置](deploy/qemu/README.zh-CN.md#手动选择游戏资源配置)提供8核/8GiB和已核实的GPU直通，须另行取得宿主交接授权；游戏画面采集仍须单独确认。
+可选[手动游戏配置](deploy/qemu/README.zh-CN.md#手动选择游戏资源配置)提供8核/6GiB客体内存（容器上限8GiB）和已核实的GPU直通，须另行取得宿主交接授权；游戏画面采集仍须单独确认。
 
 本机观看时，内屏若连接核显，可保留宿主核显桌面。见[显示说明](deploy/qemu/README.zh-CN.md#宿主桌面与本机观看)：远程VNC、HDMI物理输出与独显取图分别验收；本机VNC原型因可见撕裂已停止。现提供通过私有Unix套接字连接的[本机SPICE原生窗口](deploy/qemu/README.zh-CN.md#native-local-console)。
 

@@ -6,7 +6,7 @@ This definition uses dockur/windows 6.06, pinned by digest. It runs QEMU/KVM, Wi
 
 ## Resources and preparation
 
-The shipped desktop smoke configuration is **4 vCPU / 4 GiB guest RAM**, with a 6 GiB container limit, no additional swap, 512 PIDs and 256 MiB shared memory. This is not a game-resource acceptance. For an eventual game candidate (8 vCPU / 8 GiB guest, about 9.5–10 GiB container ceiling), first measure actual host available memory, swap pressure, other service peaks and free disk; reserve host/control-plane headroom. Limits do not reserve memory. Do not allocate all host CPU/RAM.
+The shipped desktop smoke configuration is **4 vCPU / 4 GiB guest RAM**, with a 6 GiB container limit, no additional swap, 512 PIDs and 256 MiB shared memory. This is not a game-resource acceptance. For the manual game profile (8 vCPU / 6 GiB guest, 8 GiB container ceiling), first measure actual host available memory, swap pressure, other service peaks and free disk; reserve host/control-plane headroom. Limits do not reserve memory. Do not allocate all host CPU/RAM.
 
 The existing disk contract is a **220 GiB qcow2** at `storage/data.qcow2`, with its original `windows_secure.vars`, `windows_secure.tpm`, firmware ROM, MAC and other storage metadata preserved together. Never infer reinstall permission from a missing container. Before the first deployment switch, shut down the guest normally and back up its small identity/config files in a private location; a qcow2 checkpoint alone does not back up TPM/NVRAM. Never restore a disk snapshot against mismatched TPM/NVRAM. Disk deletion, replacement, partition changes or expansion need a separate checked plan.
 
@@ -66,7 +66,7 @@ Close viewers and record VNC connections before performance measurements. Local 
 
 The optional console shows QEMU's **virtual framebuffer** in a native Linux window, using a private Unix socket. NVIDIA-rendered game frames are visible when Windows presents them on that virtual screen, as in the accepted VirtIO game path. A separate NVIDIA scanout needs its own capture path. The existing container lacks GTK/SDL; the host viewer uses its compiled SPICE support without rebuilding QEMU or installing a guest display driver.
 
-Install the distribution's `spice-client-gtk` package on the Linux desktop, which provides the native `spicy` viewer (tested Ubuntu version 0.42-4build1). After stopping the client, saving guest work and **normally shutting down Windows**, add `WINDOWS_VM_LOCAL_CONSOLE=spice` to the private `runtime.env` (default `off`). Then:
+Install the distribution's `spice-client-gtk` package on the Linux desktop, which provides the native `spicy` viewer (tested Ubuntu version 0.42-4build1). The launcher uses `GDK_BACKEND=x11` for this viewer only; a Wayland desktop needs its existing XWayland display. The desktop session itself is unchanged. After stopping the client, saving guest work and **normally shutting down Windows**, add `WINDOWS_VM_LOCAL_CONSOLE=spice` to the private `runtime.env` (default `off`). Then:
 
 ```bash
 export LUMINE_VM_ENV=/absolute/private/runtime.env
@@ -85,9 +85,13 @@ The SPICE socket is `control/spice.sock`, private to the trusted IO owner/group,
 
 To disable the channel, stop the local window and client, save work, normally stop Windows, set `WINDOWS_VM_LOCAL_CONSOLE=off`, and start Windows again. Keep the existing disk/TPM/firmware and GPU profile; no reinstall or driver rebind is required. Closing the window alone leaves the private server channel available for reopening.
 
+If only the local window disappears, inspect `journalctl --user -u lumine-local-console.service --since today`. GTK 3.24.52's Wayland event source prints `Error flushing display: Resource temporarily unavailable` and immediately exits with status 1 when a nonblocking flush returns EAGAIN. The viewer-only X11 selection bypasses that code path; it does not add an automatic restarter. See [GTK source](https://github.com/GNOME/gtk/blob/3.24.52/gdk/wayland/gdkeventsource.c#L59-L63) and [Wayland flush semantics](https://wayland.freedesktop.org/docs/html/apb.html). A collected transient unit may show `LoadState=not-found` with default `Result=success`; the journal retains its actual exit status.
+
+If Windows and the client also exit, check the container state and kernel OOM log instead of assuming another viewer error. Host-wide OOM can kill QEMU below its container limit. On this 16-GB-class host the earlier 8-GiB guest was reduced, with user approval, to 6 GiB after such a failure; the container ceiling is now 8 GiB. Inspect real host headroom and swap pressure before restarting. Never increase the limit to treat global OOM, delete guest state or automatically rebind the GPU. [Measured failures and recovery](ACCEPTANCE.md) distinguish these cases.
+
 ## Manually selected game profile
 
-`compose.game.yaml` adds **8 vCPU / 8 GiB guest RAM**, an **8-CPU / 10 GiB container ceiling**, and exactly two reviewed VFIO PCI functions. It retains the original disk, firmware, TPM, virtual display, authentication and private management sockets. The base definition stays at 4 vCPU / 4 GiB.
+`compose.game.yaml` adds **8 vCPU / 6 GiB guest RAM**, an **8-CPU / 8 GiB container ceiling**, and exactly two reviewed VFIO PCI functions. It retains the original disk, firmware, TPM, virtual display, authentication and private management sockets. The base definition stays at 4 vCPU / 4 GiB.
 
 After an explicitly authorized host handoff has stopped conflicting host GPU consumers and bound the reviewed functions to `vfio-pci`, set these values in the private `runtime.env` (replace the PCI addresses/group for that host):
 
@@ -98,7 +102,7 @@ WINDOWS_VM_AUDIO_PCI=0000:01:00.1
 WINDOWS_VM_VFIO_GROUP=16
 ```
 
-`vm.sh` selects the overlay from this profile. Before starting an exited game VM it requires at least 10 GiB host available memory, the exact two-device isolated IOMMU group already on VFIO, the VFIO node and the existing guest identity/disk contract. It never stops host services or rebinds PCI devices itself. Merely setting profile values is not permission to perform a host handoff. Inspect any already running VM separately: `start` reports its status instead of recreating it.
+`vm.sh` selects the overlay from this profile. Before starting an exited game VM it requires at least 8 GiB host available memory, the exact two-device isolated IOMMU group already on VFIO, the VFIO node and the existing guest identity/disk contract. It never stops host services or rebinds PCI devices itself. Merely setting profile values is not permission to perform a host handoff. Inspect any already running VM separately: `start` reports its status instead of recreating it.
 
 Normal `vm.sh stop` shuts down Windows only; it **does not return the GPU or restart host inference**. To return to desktop mode, first stop the client and shut down Windows, follow the host's recorded manual recovery procedure to restore original drivers/overrides/power and services, restore `WINDOWS_VM_PROFILE=desktop`, then start Windows and verify host GPU service recovery. Do not change BIOS/GRUB, delete storage, or detach a live guest's GPU. The host-specific one-shot handoff state/rollback stays private; this overlay is not an automatic mode manager.
 

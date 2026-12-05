@@ -51,7 +51,7 @@ status=subprocess.run(['docker','inspect','--format','{{.State.Running}}','lumin
 if status.stdout.strip() != 'true':
     memory={line.split(':')[0]:int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:')}
     game=values.get('WINDOWS_VM_PROFILE','desktop')=='game'
-    needed=(10 if game else 6)*1024**3
+    needed=(8 if game else 6)*1024**3
     assert memory['MemAvailable'] >= needed, f'Need >={needed//1024**3} GiB available memory for the selected VM and host headroom'
     if game:
         import re

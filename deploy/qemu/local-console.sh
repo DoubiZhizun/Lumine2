@@ -55,6 +55,7 @@ PY
       --property=MemoryMax=384M --property=CPUQuota=100% --property=TasksMax=64 \
       --property=NoNewPrivileges=yes \
       --setenv="XDG_CONFIG_HOME=${settings[1]}" \
+      --setenv=GDK_BACKEND=x11 \
       /usr/bin/spicy \
       --spice-disable-usbredir --spice-disable-audio \
       --spice-preferred-compression=off \

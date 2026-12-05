@@ -27,7 +27,7 @@ Start with [Linux installation](client/docs/INSTALL.md#linux-qemu), [QEMU deploy
 A later [live Genshin smoke test](deploy/qemu/ACCEPTANCE.md#live-genshin) verified short control of the game actually visible on VirtIO at 1080p; long-running gameplay and independent NVIDIA-output capture remain unverified.
 
 The [launcher transfer guide](deploy/qemu/GAME-TRANSFER.md) also supports importing an existing SCP staging directory into the guest C: drive in streaming batches, without per-file SHA256.
-An optional [manual game profile](deploy/qemu/README.md#manually-selected-game-profile) supplies 8 vCPU / 8 GiB and reviewed GPU passthrough after a separately authorized host handoff; game capture remains a separate requirement.
+An optional [manual game profile](deploy/qemu/README.md#manually-selected-game-profile) supplies 8 vCPU / 6 GiB guest RAM (8 GiB container ceiling) and reviewed GPU passthrough after a separately authorized host handoff; game capture remains a separate requirement.
 
 For local monitoring, keep the host desktop on its integrated GPU when the panel is wired there. The [display guidance](deploy/qemu/README.md#host-desktop-and-local-monitoring) separates remote VNC, physical HDMI output and independent GPU capture; the tested local VNC prototype was stopped after visible tearing. An optional [native local SPICE window](deploy/qemu/README.md#native-local-console) is now available over a private Unix socket.
 
