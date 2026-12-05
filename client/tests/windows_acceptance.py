@@ -33,12 +33,15 @@ with StopController() as stop:
             stop.wait(1)
             observed_fps=(env.frame_num-first_id)/(time.monotonic()-sample_started)
             assert 3 <= observed_fps <= 7,observed_fps
+            env.inputs.send([{'type':'abs','data':{'axis':axis,'value':round(pixel/maximum*32767)}}
+                             for axis,pixel,maximum in [('x',400,1919),('y',400,1079)]])
+            stop.wait(.15)
             _,batch=parse_output('<|action_start|>60 40 1'+'<|action_sep|>W LB'*6+'<|action_end|>')
             started=time.monotonic();env.step(batch);elapsed=time.monotonic()-started
             env.inputs.scroll(-1)
-            env.inputs.set_mouse_button('right',True);env.inputs.set_mouse_button('right',False)
-            env.inputs.set_mouse_button('middle',True);env.inputs.set_mouse_button('middle',False)
-            print(json.dumps({'scenario':scenario,'colors_bgr':colors,'model_shape':list(decoded.shape),'six_slice_ms':round(elapsed*1000,2),'observed_fps':round(observed_fps,2),'active_keys':sorted(env.active_keys)}),flush=True)
+            env.inputs.set_mouse_button('right',True);stop.wait(.08);env.inputs.set_mouse_button('right',False)
+            env.inputs.set_mouse_button('middle',True);stop.wait(.08);env.inputs.set_mouse_button('middle',False)
+            print(json.dumps({'scenario':scenario,'colors_bgr':colors,'model_shape':list(decoded.shape),'six_slice_ms':round(elapsed*1000,2),'observed_fps':round(observed_fps,2),'active_keys':sorted(env.active_keys),'expected_final_click_position':[460,440]}),flush=True)
         elif scenario=='exception':
             try:env.step([((0,0,0),['w','LMB']),((0,0,0,0),[])])
             except ValueError:pass

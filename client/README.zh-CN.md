@@ -26,6 +26,8 @@ client/scripts/client.sh remove
 
 正常退出、异常和 SIGINT/TERM 均释放受控按键/按钮。`control/` 中的私有原子状态文件仅记录 client 当前按住的输入，重连时只清理这些输入，避免无关快捷键的 key-up 副作用。SIGKILL 或 QMP 断连不能保证 key-up：停止旧进程后运行 `client/scripts/client.sh release`，检查控制台再重连。单 client 建议锁防止两个配合的 client 同时输入，不仲裁 noVNC 或其他 QMP 使用者。构建、停止或删除 client 均不管理 Windows 容器。QMP 临时帧退出时清理，评测日志默认不保存图像；只有显式 `--record-frames` 才保存。本阶段不交付独显采集后端。见 [QEMU 部署](../deploy/qemu/README.zh-CN.md)与[游戏复制](../deploy/qemu/GAME-TRANSFER.zh-CN.md)。
 
+QMP相对移动与点击现统一使用相对鼠标，避免绝对Tablet旧坐标导致点击回弹；退出时恢复原模式，强杀后显式恢复命令也会恢复该模式。见[配置](docs/CONFIGURATION.zh-CN.md#linux-qemu)及可选[本机SPICE窗口](../deploy/qemu/README.zh-CN.md#native-local-console)。
+
 ## 原生 Windows 流程
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">

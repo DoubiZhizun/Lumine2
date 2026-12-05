@@ -8,6 +8,7 @@ services:
         -device pcie-root-port,id=gpuport,bus=pcie.0,chassis=16
         -device vfio-pci,host=${WINDOWS_VM_GPU_PCI:?Set the exact GPU PCI function},id=passed-gpu,bus=gpuport,addr=0x0,multifunction=on,rombar=0
         -device vfio-pci,host=${WINDOWS_VM_AUDIO_PCI:?Set the exact audio PCI function},id=passed-audio,bus=gpuport,addr=0x0.1
+        ${LUMINE_SPICE_ARGS:-}
     devices:
       - /dev/vfio/vfio:/dev/vfio/vfio
       - /dev/vfio/${WINDOWS_VM_VFIO_GROUP:?Set the reviewed IOMMU group}:/dev/vfio/${WINDOWS_VM_VFIO_GROUP}

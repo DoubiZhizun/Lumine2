@@ -25,6 +25,10 @@ API、提示词、5 FPS 观察、30 Hz 动作、六片协议、BGR 帧和 1280×
 
 原始 QMP 拥有完整 VM 控制能力，仅挂给可信 client，不对 TCP 暴露 QMP/QGA。建议锁不约束其他工具，SIGKILL、QMP 断连或宿主故障仍需人工释放与恢复。QMP/noVNC 只捕获虚拟显卡。游戏若实际呈现在同一虚拟屏并已现场确认，可控制这个可见画面；[当前原神短测](../../deploy/qemu/ACCEPTANCE.md)不代表独立NVIDIA输出采集或长期游戏兼容性。
 
+QMP后端在释放或注入输入前选择 **相对鼠标设备**，正常退出/SIGINT/TERM后恢复之前的指针模式。若绝对Tablet优先，QEMU可能将相对移动送到PS/2、按钮送到Tablet，点击就会恢复Tablet旧坐标。私有原子记录 `control/lumine-pointer-owner.json` 保存原设备，SIGKILL后 `--release-inputs` 同时恢复按住输入及所接管的模式；缺少相对鼠标时在评测前拒绝。client控制期间不要热改输入设备或并行发送人工控制台输入。未改Windows鼠标加速或动作协议。
+
+同机观看可用[本机SPICE原生窗口](../../deploy/qemu/README.zh-CN.md#native-local-console)，独立于client显示虚拟帧缓冲；人工输入前仍须停client。
+
 ## 原生 Windows 配置参考
 
 [A. 连接](#connection) · [B. 游戏配置](#games) · [C. 命令行](#command-line) · [D. 运行模式](#modes) · [E. 提示词](#prompts)

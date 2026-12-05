@@ -24,6 +24,8 @@ client/scripts/client.sh remove
 
 Normal exit, errors and SIGINT/TERM release controlled keys/buttons. A private atomic held-input ledger in `control/` lets reconnect release only client-held inputs, without sending unrelated hotkey releases. SIGKILL or a broken QMP connection cannot guarantee key-up: stop the old process, run `client/scripts/client.sh release`, then inspect the console before reconnecting. The sole-client advisory lock prevents two cooperating clients; it does not arbitrate noVNC or other QMP users. Building/stopping/removing the client never manages the Windows container. QMP frames are temporary; QMP evaluation logs omit image frames unless `--record-frames` is explicitly enabled. No GPU capture backend is delivered in phase 1. See [QEMU](../deploy/qemu/README.md) and [game transfer](../deploy/qemu/GAME-TRANSFER.md).
 
+QMP relative movement and clicks now use one relative mouse, avoiding the absolute tablet's stale-coordinate snapback. The prior mode is restored on exit; the explicit recovery command also recovers it after a killed owner. See [configuration](docs/CONFIGURATION.md#linux-qemu) and the optional [local SPICE window](../deploy/qemu/README.md#native-local-console).
+
 ## Native Windows workflow
 
 **Requirements:** Windows · Python 3.10+ · An open game · A reachable model server.

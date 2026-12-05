@@ -25,6 +25,10 @@ The model API, prompts, 5 FPS observations, 30 Hz actions, six slices, BGR frame
 
 Raw QMP can fully control the VM; mount it only for this trusted client. Do not publish QMP/QGA on TCP. Advisory client locking does not enforce control ownership against unrelated tools. SIGKILL, loss of QMP or host failure require manual release/recovery. QMP/noVNC captures virtual graphics only. A game actually visible on that surface can be controlled after inspection; the separately scoped [live Genshin results](../../deploy/qemu/ACCEPTANCE.md#live-genshin) do not establish independent NVIDIA-output capture or long-running compatibility.
 
+The QMP backend selects a **relative mouse** before releasing or injecting input, and restores the prior pointer mode on normal exit/SIGINT/TERM. With an absolute tablet selected, QEMU can route relative movement through PS/2 and button events through the tablet, causing a click to restore stale absolute coordinates. A private atomic `control/lumine-pointer-owner.json` records the prior device for recovery after SIGKILL; `--release-inputs` recovers both held inputs and this owned mode. Missing relative devices fail before evaluation. Do not change input devices or send manual console input while the client owns control. Windows pointer acceleration and the action protocol are unchanged.
+
+For a same-host window, use the optional [native SPICE console](../../deploy/qemu/README.md#native-local-console). It displays the virtual framebuffer independently of the client; manual input still requires stopping the client.
+
 ## Native Windows configuration reference
 
 [A. Connection](#connection) · [B. Game settings](#games) · [C. Command line](#command-line) · [D. Modes](#modes) · [E. Prompts](#prompts)

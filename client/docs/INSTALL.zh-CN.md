@@ -52,6 +52,8 @@ client/scripts/client.sh stop
 日志中的六片动作以200ms为目标，推理响应、批次执行/交接间隔和游戏渲染FPS分别判断；合法空动作不证明角色移动，主动停止后的cancelled/discarded记录不应算作模型失败。实测与局限见[验收](../../deploy/qemu/ACCEPTANCE.md)。
 
 
+QMP评测自动选择相对指针，保证移动和按钮进入同一设备，停止后恢复原模式；受保护的指针记录可在SIGKILL后由 `client.sh release` 恢复，见[配置](CONFIGURATION.zh-CN.md#linux-qemu)。可选[本机SPICE原生窗口](../../deploy/qemu/README.zh-CN.md#native-local-console)与client生命周期独立。
+
 ### 每秒吞吐记录（Linux/QMP）
 
 先确认实际游戏画面/焦点，停止并移除旧的同名client。可选测量入口只给原推理/动作循环加数值计时，不改提示词、模型参数、输入值或调度。重新构建client镜像后，在仓库根目录、私有路径配置就绪时运行：

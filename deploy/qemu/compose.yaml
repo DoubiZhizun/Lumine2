@@ -35,6 +35,7 @@ services:
       SAMBA: "N"
       SHORTCUT: "N"
       DISPLAY: "web"
+      ARGUMENTS: "${LUMINE_SPICE_ARGS:-}"
       VGA: "virtio"
       GPU: "N"
       BOOT_MODE: "windows_secure"

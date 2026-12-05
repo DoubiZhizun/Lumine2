@@ -50,6 +50,39 @@ The screenshot command deliberately saves an inspected image; remove that exact 
 
 On a single-GPU host, passthrough conflicts with host inference. Do not overlay a VFIO device definition while the host driver holds it. Follow the host's current approved handoff procedure: inspect exact PCI functions/IOMMU group and holders, preserve original bindings/service states, record the planned pause, gracefully stop only approved consumers, bind only those functions, and retain HAPI/SSH/Tailscale. After guest shutdown, wait for devices to reappear, restore original drivers/overrides/power state and previously running services, and verify a real host GPU request. Prior FLR/re-enumeration issues mean repeated switching is not proven; no automatic switch, BIOS/GRUB changes, boot-time GPU binding or permanent manager is installed here.
 
+## Host desktop and local monitoring
+
+On a hybrid laptop, the internal panel may be wired to Intel while NVIDIA is passed through. Check the live DRM connector and PCI paths before stopping the desktop. Keep GNOME rendering on the integrated GPU, inspect NVIDIA device holders before every handoff, and stop only conflicting consumers. A previous handoff having stopped GDM does not mean the Intel desktop must remain stopped. Compositor selection does not change PCI binding or reserve NVIDIA against CUDA/VFIO.
+
+For this host, restoring the Intel desktop while Windows retained NVIDIA succeeded. An auto-fitting native Unix-socket VNC viewer also displayed the current 1080p virtual framebuffer, but the user observed tearing and chose **VNC for remote control only**. The local experiment was stopped and its temporary listener removed; it is not the local game-monitoring solution. No BIOS/MUX change, new guest display driver or Windows restart was needed.
+
+For physical HDMI output, connect a monitor and inspect which adapter Windows detects. An HDMI port wired to the passed-through GPU can display Windows directly while Ubuntu retains its Intel panel. Port routing must be verified on the actual machine. This host's HDMI test still detected no connected NVIDIA display after one authorized normal restart; it is not accepted. If the game moves to that NVIDIA output, QMP/noVNC still capture the virtual display: keep the model client stopped until the new capture path is validated. Internal-panel viewing of a separate GPU output would require another capture path, such as [Looking Glass](https://looking-glass.io/docs/B7/requirements/); that is not deployed here.
+
+Close viewers and record VNC connections before performance measurements. Local Unix-socket viewing avoids LAN image transport but still consumes CPU and memory bandwidth. The LAN relay only forwards bytes; encoding is negotiated by VNC. Model JPEG uploads also use the LAN, independently of any console. Earlier throughput data is not an observer-free baseline or a VNC-on/off gameplay comparison.
+
+<a id="native-local-console"></a>
+
+## Native local SPICE console
+
+The optional console shows QEMU's **virtual framebuffer** in a native Linux window, using a private Unix socket. NVIDIA-rendered game frames are visible when Windows presents them on that virtual screen, as in the accepted VirtIO game path. A separate NVIDIA scanout needs its own capture path. The existing container lacks GTK/SDL; the host viewer uses its compiled SPICE support without rebuilding QEMU or installing a guest display driver.
+
+Install the distribution's `virt-viewer` package on the Linux desktop (tested host version 11.0-4). After stopping the client, saving guest work and **normally shutting down Windows**, add `WINDOWS_VM_LOCAL_CONSOLE=spice` to the private `runtime.env` (default `off`). Then:
+
+```bash
+export LUMINE_VM_ENV=/absolute/private/runtime.env
+deploy/qemu/vm.sh start
+deploy/qemu/local-console.sh start
+deploy/qemu/local-console.sh status
+# Close only the native window; Windows keeps running.
+deploy/qemu/local-console.sh stop
+```
+
+Use `vm.sh` to select this option; a direct Compose call does not generate the SPICE arguments. Window start/stop never starts, stops or recreates Windows. It is a manual, non-root desktop application in a transient user unit, limited to 384 MiB / one CPU / 64 tasks; it does not start at login or boot. Shift+F11 leaves full screen. Automatic guest resizing is disabled, preserving the selected guest resolution. The window accepts manual keyboard/mouse input: stop the client before taking manual control; no arbitration is implemented.
+
+The SPICE socket is `control/spice.sock`, private to the trusted IO owner/group, with no TCP port or extra container graphics mount. Clipboard, guest file transfer, viewer USB redirection and viewer audio are disabled. Server image/video compression is off and display updates are capped at 30 Hz; these are console settings, separate from the model's 5 FPS sampling and 30 Hz action slices. Local memory/CPU work remains. Existing authenticated VNC stays available for remote access.
+
+To disable the channel, stop the local window and client, save work, normally stop Windows, set `WINDOWS_VM_LOCAL_CONSOLE=off`, and start Windows again. Keep the existing disk/TPM/firmware and GPU profile; no reinstall or driver rebind is required. Closing the window alone leaves the private server channel available for reopening.
+
 ## Manually selected game profile
 
 `compose.game.yaml` adds **8 vCPU / 8 GiB guest RAM**, an **8-CPU / 10 GiB container ceiling**, and exactly two reviewed VFIO PCI functions. It retains the original disk, firmware, TPM, virtual display, authentication and private management sockets. The base definition stays at 4 vCPU / 4 GiB.
@@ -83,6 +116,7 @@ Stop other client/console input, use a logged-in **test desktop**, and review `G
 python3 deploy/qemu/acceptance.py \
   --runtime /absolute/private/windows-vm \
   --deploy-env /absolute/private/client-deploy.env \
+  --report-prefix phase1-acceptance-001 \
   --synthetic-desktop-confirmed
 ```
 

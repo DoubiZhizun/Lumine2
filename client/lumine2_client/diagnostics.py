@@ -56,12 +56,17 @@ def probe(args):
 
 def release_inputs(args):
     import fcntl
-    from lumine2_client.env.qmp_env import QMPInput
+    from lumine2_client.env.qmp_env import QMPInput, QMPRelativePointer
     with (Path(args.qmp_socket).parent / 'lumine-input.lock').open('a') as owner:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         qmp = QMP(args.qmp_socket)
+        pointer = QMPRelativePointer(qmp, Path(args.qmp_socket).parent / 'lumine-pointer-owner.json')
         try:
+            pointer.acquire()
             QMPInput(qmp, Path(args.qmp_socket).parent / 'lumine-held-inputs.json').release_all()
         finally:
-            qmp.close()
-    print('Released recorded QMP keys/buttons; VM lifecycle unchanged.')
+            try:
+                pointer.restore()
+            finally:
+                qmp.close()
+    print('Released recorded QMP keys/buttons and restored owned pointer mode; VM lifecycle unchanged.')

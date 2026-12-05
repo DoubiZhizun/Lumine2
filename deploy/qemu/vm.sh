@@ -3,7 +3,7 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 : "${LUMINE_VM_ENV:?Set LUMINE_VM_ENV to the private runtime.env file}"
 compose=(docker compose --env-file "$LUMINE_VM_ENV" -f "$here/compose.yaml")
-profile=$(python3 - "$LUMINE_VM_ENV" <<'PY_PROFILE'
+configuration=$(python3 - "$LUMINE_VM_ENV" <<'PY_PROFILE'
 from pathlib import Path
 import sys
 values={}
@@ -12,9 +12,16 @@ for line in Path(sys.argv[1]).read_text().splitlines():
         key,value=line.split('=',1);values[key.strip()]=value.strip().strip('"').strip("'")
 profile=values.get('WINDOWS_VM_PROFILE','desktop')
 if profile not in ('desktop','game'):raise SystemExit('Unknown Windows VM profile')
-print(profile)
+console=values.get('WINDOWS_VM_LOCAL_CONSOLE','off')
+if console not in ('off','spice'):raise SystemExit('Unknown local Windows console')
+print(profile,console)
 PY_PROFILE
 )
+read -r profile local_console <<< "$configuration"
+export LUMINE_SPICE_ARGS=''
+if [[ "$local_console" == spice ]]; then
+  export LUMINE_SPICE_ARGS='-spice unix=on,addr=/control/spice.sock,disable-ticketing=on,image-compression=off,jpeg-wan-compression=never,zlib-glz-wan-compression=never,streaming-video=off,max-refresh-rate=30,disable-copy-paste=on,disable-agent-file-xfer=on'
+fi
 if [[ "$profile" == game ]]; then
   compose+=(-f "$here/compose.game.yaml")
 fi

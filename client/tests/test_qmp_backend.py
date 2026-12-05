@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from lumine2_client.env.game_env import GeneralGameEnv
 from lumine2_client.env.qmp import QMP
-from lumine2_client.env.qmp_env import QMPInput, KEYS, QMPGameEnv
+from lumine2_client.env.qmp_env import QMPInput, QMPRelativePointer, KEYS, QMPGameEnv
 from lumine2_client.env.stop_hotkey import StopController
 from lumine2_client.model.action_protocol import FORMAT_MAPPING, parse_output
 from lumine2_client.step_log import StepLogger
@@ -32,6 +32,65 @@ class FakeQMP:
 
 
 class BackendTests(unittest.TestCase):
+    def pointer_transport(self, absolute=True):
+        transport=Mock()
+        transport.current=3 if absolute else 2
+        transport.cursor=[100,100]
+        def call(command,args=None):
+            if command=='query-mice':
+                return [{'index':i,'name':name,'absolute':is_abs,'current':transport.current==i}
+                        for i,name,is_abs in [(2,'PS/2',False),(3,'Tablet',True)]]
+            if command=='human-monitor-command':
+                transport.current=int(args['command-line'].split()[1]);return ''
+            if command=='input-send-event':
+                for event in args['events']:
+                    data=event['data']
+                    if event['type']=='rel':transport.cursor[['x','y'].index(data['axis'])]+=data['value']
+                    elif event['type']=='btn' and transport.current==3:transport.cursor[:]=[100,100]
+                return {}
+            raise AssertionError(command)
+        transport.call.side_effect=call
+        return transport
+
+    def test_relative_move_then_click_stays_at_the_moved_position(self):
+        with tempfile.TemporaryDirectory() as directory:
+            transport=self.pointer_transport();inputs=QMPInput(transport)
+            inputs.move_mouse(140,-60);inputs.set_mouse_button('left',True);inputs.set_mouse_button('left',False)
+            self.assertEqual(transport.cursor,[100,100])  # Original mixed-device failure.
+            route=QMPRelativePointer(transport,Path(directory)/'pointer.json');route.acquire()
+            inputs.move_mouse(140,-60);inputs.set_mouse_button('left',True);inputs.set_mouse_button('left',False)
+            self.assertEqual(transport.cursor,[240,40])
+            route.restore();self.assertEqual(transport.current,3)
+            self.assertFalse(route.path.exists())
+
+    def test_pointer_recovery_after_owner_dies_preserves_original_tablet(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'pointer.json';transport=self.pointer_transport()
+            QMPRelativePointer(transport,path).acquire()  # Simulate SIGKILL without restore.
+            self.assertEqual(transport.current,2)
+            recovery=QMPRelativePointer(transport,path);recovery.acquire();recovery.restore()
+            self.assertEqual(transport.current,3);self.assertFalse(path.exists())
+
+    def test_existing_relative_pointer_is_retained_on_close(self):
+        with tempfile.TemporaryDirectory() as directory:
+            transport=self.pointer_transport(absolute=False)
+            route=QMPRelativePointer(transport,Path(directory)/'pointer.json');route.acquire();route.restore()
+            self.assertEqual(transport.current,2)
+            self.assertFalse(any(c.args[0]=='human-monitor-command' for c in transport.call.call_args_list))
+
+    def test_missing_relative_device_refuses_before_injecting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            transport=Mock();transport.call.return_value=[{'index':3,'name':'Tablet','absolute':True,'current':True}]
+            route=QMPRelativePointer(transport,Path(directory)/'pointer.json')
+            with self.assertRaisesRegex(RuntimeError,'relative mouse'):route.acquire()
+            self.assertFalse(route.path.exists())
+
+    def test_pointer_restore_preserves_an_external_mode_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            transport=self.pointer_transport();route=QMPRelativePointer(transport,Path(directory)/'pointer.json')
+            route.acquire();transport.current=3;route.restore()
+            self.assertEqual(transport.current,3);self.assertFalse(route.path.exists())
+
     def test_linux_real_entry_import_has_no_windows_dependency(self):
         subprocess.run([sys.executable, '-m', 'lumine2_client', '--help'],
                        cwd=ROOT, check=True, capture_output=True)

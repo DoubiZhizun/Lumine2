@@ -29,6 +29,8 @@ A later [live Genshin smoke test](deploy/qemu/ACCEPTANCE.md#live-genshin) verifi
 The [launcher transfer guide](deploy/qemu/GAME-TRANSFER.md) also supports importing an existing SCP staging directory into the guest C: drive in streaming batches, without per-file SHA256.
 An optional [manual game profile](deploy/qemu/README.md#manually-selected-game-profile) supplies 8 vCPU / 8 GiB and reviewed GPU passthrough after a separately authorized host handoff; game capture remains a separate requirement.
 
+For local monitoring, keep the host desktop on its integrated GPU when the panel is wired there. The [display guidance](deploy/qemu/README.md#host-desktop-and-local-monitoring) separates remote VNC, physical HDMI output and independent GPU capture; the tested local VNC prototype was stopped after visible tearing. An optional [native local SPICE window](deploy/qemu/README.md#native-local-console) is now available over a private Unix socket.
+
 ## Overview
 
 - **First Agent to Complete Full AAA Main Storylines:** Completes the entire main storylines of *Cyberpunk 2077* (**23.7 h**, faster than the average human player) and *Marvel’s Spider-Man 2* (**~23 h**) autonomously from start to finish. Starting from a fresh account, it completes the Mondstadt storyline of *Genshin Impact* in **14.3 h** (Adventure Rank 19) and levels a new *World of Warcraft* character to **Level 31 in 21 h**.
@@ -340,3 +342,5 @@ First, make sure your runtime settings are correct:
 
 > [!IMPORTANT]
 > **The last step is especially easy to overlook—make sure this setting is Off!** Restoring the default mouse sensitivity in Windows and the game does not replace disabling this option separately. It adjusts pointer displacement based on mouse movement speed, which can cause the model to overshoot GUI targets and struggle to click buttons accurately.
+
+For Linux/QMP, also inspect the relative-mouse routing described in [configuration](client/docs/CONFIGURATION.md#linux-qemu). This backend now keeps movement and buttons on the same relative device; a click that jumps back to an old coordinate must not be attributed to pointer acceleration alone.

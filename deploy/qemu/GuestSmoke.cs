@@ -19,6 +19,8 @@ public class Lumine2Smoke : Form {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vkey);
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     static long Now() { return (long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds; }
     static int Set1080() {
         IntPtr p=Marshal.AllocHGlobal(220);
@@ -40,7 +42,7 @@ public class Lumine2Smoke : Form {
         WindowState=FormWindowState.Maximized; KeyPreview=true; TopMost=true; BackColor=Color.Black;
         KeyDown += (s,e)=>Log("key-down",e.KeyCode.ToString());
         KeyUp += (s,e)=>Log("key-up",e.KeyCode.ToString());
-        MouseDown += (s,e)=>Log("button-down",e.Button.ToString());
+        MouseDown += (s,e)=>{Log("button-down",e.Button.ToString());Log("button-down-position",new int[]{e.X,e.Y});};
         MouseUp += (s,e)=>Log("button-up",e.Button.ToString());
         MouseWheel += (s,e)=>Log("wheel",e.Delta);
         MouseMove += (s,e)=>Log("move",new int[]{e.X,e.Y});
@@ -49,11 +51,13 @@ public class Lumine2Smoke : Form {
         timer.Tick += (s,e)=>{
             string path=Path.Combine(Root,"smoke-state.json"), tmp=path+".tmp";
             uint foregroundPid; GetWindowThreadProcessId(GetForegroundWindow(),out foregroundPid);
+            Point cursor; GetCursorPos(out cursor);
             try {
             File.WriteAllText(tmp,Json.Serialize(new Dictionary<string,object>{
                 {"width",Screen.PrimaryScreen.Bounds.Width},{"height",Screen.PrimaryScreen.Bounds.Height},
                 {"wDown",GetAsyncKeyState(0x57)<0},{"shiftDown",GetAsyncKeyState(0x10)<0},
                 {"leftDown",GetAsyncKeyState(1)<0},{"rightDown",GetAsyncKeyState(2)<0},
+                {"cursor",new int[]{cursor.X,cursor.Y}},
                 {"foreground",GetForegroundWindow()==Handle},{"foregroundProcess",System.Diagnostics.Process.GetProcessById((int)foregroundPid).ProcessName},{"time",Now()}}),Utf8);
             if(File.Exists(path)) File.Replace(tmp,path,null); else File.Move(tmp,path);
             } catch(IOException) {

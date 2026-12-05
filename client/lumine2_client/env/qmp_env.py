@@ -30,6 +30,65 @@ KEYS.update({'esc': 'esc', 'escape': 'esc', 'enter': 'ret', 'space': 'spc',
 BUTTONS = {'LMB': 'left', 'MMB': 'middle', 'RMB': 'right'}
 
 
+class QMPRelativePointer:
+    """Keep relative motion and buttons on one device, restoring manual mode.
+
+    With an absolute tablet first, QEMU routes REL to PS/2 but BTN to the
+    tablet. Its old absolute coordinates then undo the relative movement.
+    The private record also permits recovery after the input owner is killed.
+    """
+    def __init__(self, qmp, state_path):
+        self.qmp, self.path = qmp, Path(state_path)
+        self.original = self.selected = None
+
+    @staticmethod
+    def identity(mouse):
+        return {key: mouse[key] for key in ('index', 'name', 'absolute')}
+
+    def acquire(self):
+        mice = self.qmp.call('query-mice')
+        current = next((m for m in mice if m['current']), None)
+        relative = [m for m in mice if not m['absolute']]
+        if current is None or not relative:
+            raise RuntimeError('QMP relative input requires a relative mouse device')
+        original = self.identity(current)
+        if self.path.exists():
+            original = json.loads(self.path.read_text())
+            if not any(self.identity(m) == original for m in mice):
+                raise RuntimeError('Recorded QMP pointer changed; inspect the private pointer record')
+        self.original = original
+        self.selected = self.identity(current if not current['absolute'] else relative[0])
+        temporary = self.path.with_name(self.path.name + '.tmp')
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(original, stream)
+        os.replace(temporary, self.path)
+        if self.identity(current) != self.selected:
+            self.qmp.call('human-monitor-command', {
+                'command-line': f"mouse_set {self.selected['index']}"})
+        selected = next((m for m in self.qmp.call('query-mice') if m['current']), None)
+        if selected is None or self.identity(selected) != self.selected:
+            raise RuntimeError('QEMU did not select the relative input device; refusing input')
+
+    def restore(self):
+        if self.original is None:
+            return
+        mice = self.qmp.call('query-mice')
+        current = next((m for m in mice if m['current']), None)
+        # Preserve a deliberate external change instead of overwriting it.
+        if current is not None and self.identity(current) == self.selected:
+            if not any(self.identity(m) == self.original for m in mice):
+                raise RuntimeError('Original QMP pointer disappeared; private recovery record retained')
+            if self.selected != self.original:
+                self.qmp.call('human-monitor-command', {
+                    'command-line': f"mouse_set {self.original['index']}"})
+                restored = next((m for m in self.qmp.call('query-mice') if m['current']), None)
+                if restored is None or self.identity(restored) != self.original:
+                    raise RuntimeError('QEMU pointer restore failed; private recovery record retained')
+        self.path.unlink(missing_ok=True)
+        self.original = None
+
+
 class QMPInput:
     def __init__(self, qmp, state_path=None):
         self.qmp = qmp
@@ -122,17 +181,24 @@ class QMPGameEnv(GeneralGameEnv):
             self._owner.close()
             raise RuntimeError('Another client owns QMP input; stop it before taking control')
         self.qmp = None
+        self._pointer = None
         try:
             self.qmp = QMP(qmp_socket)
             self.inputs = QMPInput(self.qmp, Path(qmp_socket).parent / 'lumine-held-inputs.json')
             if not self.qmp.call('query-status')['running']:
                 raise RuntimeError('Windows VM is not running')
+            self._pointer = QMPRelativePointer(self.qmp, Path(qmp_socket).parent / 'lumine-pointer-owner.json')
+            self._pointer.acquire()
             self.inputs.release_all()
             super().__init__(**kwargs)
         except BaseException:
-            if self.qmp is not None:
-                self.qmp.close()
-            self._owner.close()
+            try:
+                if self._pointer is not None:
+                    self._pointer.restore()
+            finally:
+                if self.qmp is not None:
+                    self.qmp.close()
+                self._owner.close()
             raise
 
     def _init_capture(self):
@@ -189,7 +255,11 @@ class QMPGameEnv(GeneralGameEnv):
             try:
                 self.inputs.release_all()
             finally:
-                self.qmp.close()
-                self._local_frame.unlink(missing_ok=True)
-                self._owner.close()
-                self._closed_qmp = True
+                try:
+                    if self._pointer is not None:
+                        self._pointer.restore()
+                finally:
+                    self.qmp.close()
+                    self._local_frame.unlink(missing_ok=True)
+                    self._owner.close()
+                    self._closed_qmp = True

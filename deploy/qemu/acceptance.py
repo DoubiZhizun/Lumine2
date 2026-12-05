@@ -21,8 +21,13 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--runtime',type=Path,required=True)
 p.add_argument('--deploy-env',type=Path,required=True)
 p.add_argument('--save-failure-frame',action='store_true',help='Opt in to a private synthetic failure screenshot')
+p.add_argument('--report-prefix',default='phase1-acceptance',help='Fresh basename inside the private evidence directory')
 p.add_argument('--synthetic-desktop-confirmed',action='store_true',required=True)
 a=p.parse_args()
+if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*',a.report_prefix):p.error('Use a report basename, not a path')
+report=a.runtime/'evidence'/(a.report_prefix+'.json')
+attempt=a.runtime/'evidence'/(a.report_prefix+'-attempt.json')
+if report.exists() or attempt.exists():p.error('Evidence already exists; choose a fresh --report-prefix')
 repo=Path(__file__).resolve().parents[2]
 control=a.runtime/'control'
 compose=['docker','compose','--env-file',str(a.deploy_env),'-f',str(repo/'client/compose.linux.yaml')]
@@ -54,6 +59,8 @@ def vm_identity():
     return subprocess.check_output(['docker','inspect','--format','{{.Id}} {{.State.Pid}} {{.State.StartedAt}}','lumine-windows'],text=True).strip()
 
 before=vm_identity()
+with QMP(control/'qmp.sock') as q:
+    original_pointer=next(m for m in q.call('query-mice') if m['current'])
 boot=ps('(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("o")')
 launched=False
 frames_before=set((a.runtime/'frames').iterdir())
@@ -69,6 +76,7 @@ try:
     ps("Add-Type -Path 'C:\\Lumine2\\GuestSmoke.cs' -OutputAssembly 'C:\\Lumine2\\Lumine2Smoke.exe' -OutputType WindowsApplication -ReferencedAssemblies 'System.Windows.Forms','System.Drawing','System.Web.Extensions'")
     with QMP(control/'qmp.sock') as q:
         q.run_dialog('c:\\lumine2\\lumine2smoke.exe')
+        q.call('send-key', {'keys':[{'type':'qcode','data':'ret'}], 'hold-time':100})
     for _ in range(20):
         time.sleep(.5)
         try:
@@ -124,14 +132,23 @@ try:
         marker.unlink(missing_ok=True)
     events=[json.loads(line.lstrip('\ufeff')) for line in ps("Get-Content 'C:\\Lumine2\\smoke-events.jsonl'").splitlines() if line.strip()]
     result['synthetic_events']=events
-    (a.runtime/'evidence/phase1-acceptance-attempt.json').write_text(json.dumps(result,indent=2))
+    attempt.write_text(json.dumps(result,indent=2))
     for kind,value in [('key-down','W'),('key-up','W'),('button-down','Left'),('button-up','Left'),('button-down','Right'),('button-up','Right'),('button-down','Middle'),('button-up','Middle'),('wheel',120),('wheel',-120)]:
         assert any(e['kind']==kind and e['value']==value for e in events),(kind,value)
     moves=[e['value'] for e in events if e['kind']=='move'];assert len(moves)>1 and moves[0]!=moves[-1],moves
+    click_positions=[e['value'] for e in events if e['kind']=='button-down-position']
+    expected=result['basic']['expected_final_click_position']
+    assert len(click_positions)>=3 and all(abs(a-b)<=2 for a,b in zip(click_positions[1],expected)),click_positions
+    assert all(abs(a-b)<=2 for a,b in zip(click_positions[2],expected)),click_positions
+    result['relative_pointer_click_positions']=click_positions[:3]
     result['guest_input_events']={'count':len(events),'verified':['W-down/up','left/right/middle-down/up','relative-motion','wheel+120/-120']}
     result['vm_identity_unchanged']=vm_identity()==before
     result['guest_boot_unchanged']=ps('(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("o")')==boot
     assert result['vm_identity_unchanged'] and result['guest_boot_unchanged']
+    with QMP(control/'qmp.sock') as q:
+        final_pointer=next(m for m in q.call('query-mice') if m['current'])
+    result['pointer_restored']=original_pointer==final_pointer and not (control/'lumine-pointer-owner.json').exists()
+    assert result['pointer_restored'],final_pointer
 except BaseException:
     if a.save_failure_frame:
         try:
@@ -149,6 +166,6 @@ finally:
     for frame in set((a.runtime/'frames').iterdir())-frames_before:
         if re.fullmatch(r'lumine-[0-9a-f]{32}\.ppm',frame.name):
             frame.unlink(missing_ok=True)
-output=a.runtime/'evidence/phase1-acceptance.json'
+output=report
 output.write_text(json.dumps(result,indent=2));output.chmod(0o600)
 print(json.dumps({k:v for k,v in result.items() if k != 'synthetic_events'},indent=2))

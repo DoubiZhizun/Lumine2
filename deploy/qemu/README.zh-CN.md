@@ -50,6 +50,39 @@ python3 deploy/qemu/qga.py
 
 单 GPU 主机直通与宿主推理互斥，不能在宿主驱动占用时叠加 VFIO 定义。按宿主已批准流程核对准确 PCI function、IOMMU 组和持有者，保存原绑定/服务状态，记录计划暂停，仅正常停止本次批准的消费者并绑定准确设备，保持 HAPI/SSH/Tailscale。客体关机后等待设备重枚举，恢复原驱动/override/电源状态和原服务，验证一次真实宿主 GPU 请求。既有 FLR/重枚举风险继续保留，不交付自动切换、BIOS/GRUB 修改、开机绑定或常驻管理器。
 
+## 宿主桌面与本机观看
+
+混合显卡笔记本的内屏可能接在Intel上，NVIDIA可单独直通。交接前先按实际DRM连接器和PCI路径核实，保留使用核显的GNOME桌面，每次检查NVIDIA持有者，仅停止冲突消费者。之前交接曾停GDM，不表示Intel桌面必须一直停用；compositor选卡不改变PCI绑定，也不阻止CUDA/VFIO使用独显。
+
+本机已在Windows继续持有NVIDIA时恢复Intel桌面。原生Unix套接字VNC查看器也能自适应显示当前1080p虚拟画面，但用户观察到撕裂，明确选择 **VNC只作远程控制**。本机实验已停止并撤回临时监听，不作为本机游戏监看方案；没有改BIOS/MUX、安装客体显示驱动或重启Windows。
+
+物理HDMI测试需接好外屏，检查Windows实际识别的适配器。若接口接在直通GPU上，可由Windows直接输出、Ubuntu继续用Intel内屏；不能只凭机型推断接口归属。本机经一次用户批准的正常重启后仍未识别到NVIDIA已连接外屏，HDMI未通过。游戏移到NVIDIA输出后，QMP/noVNC仍只捕获虚拟屏，须先重新验收取图路径，再启动模型client。独立GPU画面返回内屏需要其他采集链，例如[Looking Glass](https://looking-glass.io/docs/B7/requirements/)，当前未部署。
+
+性能测量应关闭查看器并记录VNC连接。Unix本机传帧没有LAN画面流量，但仍占CPU/内存带宽；LAN relay仅转发字节，VNC负责协商编码。模型JPEG上传也会使用LAN，不应把全部流量归因于控制台。此前吞吐结果不是无观察器基准，也没有完成VNC开关对游戏控制吞吐的对照测试。
+
+<a id="native-local-console"></a>
+
+## 本机 SPICE 原生窗口
+
+可选本机窗口通过私有Unix套接字显示 **QEMU虚拟帧缓冲**。Windows把NVIDIA渲染的游戏呈现在该虚拟屏上时，窗口可以显示，沿用此前VirtIO游戏取图路径；独立NVIDIA输出仍须其他采集链。当前容器没有GTK/SDL，本机查看器使用已编译的SPICE支持，无须重编QEMU或安装客体显示驱动。
+
+在Linux桌面安装发行版的 `virt-viewer`（本机验证11.0-4）。先停止client、保存Windows工作并 **正常关闭Windows**，再在私有 `runtime.env` 加入 `WINDOWS_VM_LOCAL_CONSOLE=spice`（默认 `off`），然后：
+
+```bash
+export LUMINE_VM_ENV=/absolute/private/runtime.env
+deploy/qemu/vm.sh start
+deploy/qemu/local-console.sh start
+deploy/qemu/local-console.sh status
+# 只关闭本机窗口，Windows继续运行。
+deploy/qemu/local-console.sh stop
+```
+
+须通过 `vm.sh` 选择此配置，直接调用Compose不会生成SPICE参数。本机窗口启停不启动、停止或重建Windows。查看器以登录桌面的普通用户运行，手动transient unit，384MiB/1CPU/64任务，不开机或登录自启。Shift+F11退出全屏；禁用自动调整客体分辨率，保留Windows当前模式。窗口可以手动键鼠控制：接管前停client，不实现多方控制权仲裁。
+
+`control/spice.sock` 只供可信IO用户/组，无TCP端口，不挂宿主图形目录。关闭剪贴板、客体文件传输、查看器USB重定向和声音；关闭服务端图像/视频压缩，显示更新上限30Hz。这些是观看设置，与模型5FPS采样/30Hz动作切片分开，本机内存/CPU开销仍存在。原认证VNC继续作为远程入口。
+
+撤回通道时先停本机窗口与client、保存工作，正常关Windows，设 `WINDOWS_VM_LOCAL_CONSOLE=off` 后再启动。保留原磁盘/TPM/固件和GPU配置，不重装或重新绑定驱动。只关窗口会保留私有服务通道，方便重新打开。
+
 ## 手动选择游戏资源配置
 
 `compose.game.yaml` 增加 **8 vCPU / 8 GiB 客体内存**、**8 CPU / 10 GiB 容器上限**及两个准确的 VFIO PCI function，保留原磁盘、固件、TPM、虚拟显示、认证和私有管理socket。基础定义仍为4核/4GiB。
@@ -83,6 +116,7 @@ Windows识别NVIDIA且驱动正常，不代表已获得游戏输出或取图链�
 python3 deploy/qemu/acceptance.py \
   --runtime /absolute/private/windows-vm \
   --deploy-env /absolute/private/client-deploy.env \
+  --report-prefix phase1-acceptance-001 \
   --synthetic-desktop-confirmed
 ```
 
