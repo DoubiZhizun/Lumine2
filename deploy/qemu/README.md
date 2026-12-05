@@ -66,7 +66,7 @@ Close viewers and record VNC connections before performance measurements. Local 
 
 The optional console shows QEMU's **virtual framebuffer** in a native Linux window, using a private Unix socket. NVIDIA-rendered game frames are visible when Windows presents them on that virtual screen, as in the accepted VirtIO game path. A separate NVIDIA scanout needs its own capture path. The existing container lacks GTK/SDL; the host viewer uses its compiled SPICE support without rebuilding QEMU or installing a guest display driver.
 
-Install the distribution's `virt-viewer` package on the Linux desktop (tested host version 11.0-4). After stopping the client, saving guest work and **normally shutting down Windows**, add `WINDOWS_VM_LOCAL_CONSOLE=spice` to the private `runtime.env` (default `off`). Then:
+Install the distribution's `spice-client-gtk` package on the Linux desktop, which provides the native `spicy` viewer (tested Ubuntu version 0.42-4build1). After stopping the client, saving guest work and **normally shutting down Windows**, add `WINDOWS_VM_LOCAL_CONSOLE=spice` to the private `runtime.env` (default `off`). Then:
 
 ```bash
 export LUMINE_VM_ENV=/absolute/private/runtime.env
@@ -77,7 +77,9 @@ deploy/qemu/local-console.sh status
 deploy/qemu/local-console.sh stop
 ```
 
-Use `vm.sh` to select this option; a direct Compose call does not generate the SPICE arguments. Window start/stop never starts, stops or recreates Windows. It is a manual, non-root desktop application in a transient user unit, limited to 384 MiB / one CPU / 64 tasks; it does not start at login or boot. Shift+F11 leaves full screen. Automatic guest resizing is disabled, preserving the selected guest resolution. The window accepts manual keyboard/mouse input: stop the client before taking manual control; no arbitration is implemented.
+Use `vm.sh` to select this option; a direct Compose call does not generate the SPICE arguments. Window start/stop never starts, stops or recreates Windows. It is a manual, non-root desktop application in a transient user unit, limited to 384 MiB / one CPU / 64 tasks; it does not start at login or boot. The window starts outside full screen so its native menu stays visible; maximize it with the title bar if needed. View → Fullscreen or Shift+F11 toggles full screen, which hides the menu. Automatic guest resizing is disabled, preserving the selected guest resolution.
+
+**Options → Disable inputs** is checked on every new launch: pointer motion, clicks, scrolling and keyboard input from this viewer are blocked while QMP client input remains available. To control Windows manually, stop the client first and uncheck this native option; recheck it to return to viewing only. Release held keys/buttons before switching. The option only affects this local viewer, and does not stop the client or arbitrate other consoles. The launcher resets its dedicated private `local-console-config/spicy/settings` before each new viewer process, even if manual input was previously enabled; it does not change your global viewer preferences. Calling `start` while the window is already running leaves its current input mode unchanged.
 
 The SPICE socket is `control/spice.sock`, private to the trusted IO owner/group, with no TCP port or extra container graphics mount. Clipboard, guest file transfer, viewer USB redirection and viewer audio are disabled. Server image/video compression is off and display updates are capped at 30 Hz; these are console settings, separate from the model's 5 FPS sampling and 30 Hz action slices. Local memory/CPU work remains. Existing authenticated VNC stays available for remote access.
 

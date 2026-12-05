@@ -66,7 +66,7 @@ python3 deploy/qemu/qga.py
 
 可选本机窗口通过私有Unix套接字显示 **QEMU虚拟帧缓冲**。Windows把NVIDIA渲染的游戏呈现在该虚拟屏上时，窗口可以显示，沿用此前VirtIO游戏取图路径；独立NVIDIA输出仍须其他采集链。当前容器没有GTK/SDL，本机查看器使用已编译的SPICE支持，无须重编QEMU或安装客体显示驱动。
 
-在Linux桌面安装发行版的 `virt-viewer`（本机验证11.0-4）。先停止client、保存Windows工作并 **正常关闭Windows**，再在私有 `runtime.env` 加入 `WINDOWS_VM_LOCAL_CONSOLE=spice`（默认 `off`），然后：
+在Linux桌面安装发行版的 `spice-client-gtk`，其中包含原生 `spicy` 查看器（本机Ubuntu验证0.42-4build1）。先停止client、保存Windows工作并 **正常关闭Windows**，再在私有 `runtime.env` 加入 `WINDOWS_VM_LOCAL_CONSOLE=spice`（默认 `off`），然后：
 
 ```bash
 export LUMINE_VM_ENV=/absolute/private/runtime.env
@@ -77,7 +77,9 @@ deploy/qemu/local-console.sh status
 deploy/qemu/local-console.sh stop
 ```
 
-须通过 `vm.sh` 选择此配置，直接调用Compose不会生成SPICE参数。本机窗口启停不启动、停止或重建Windows。查看器以登录桌面的普通用户运行，手动transient unit，384MiB/1CPU/64任务，不开机或登录自启。Shift+F11退出全屏；禁用自动调整客体分辨率，保留Windows当前模式。窗口可以手动键鼠控制：接管前停client，不实现多方控制权仲裁。
+须通过 `vm.sh` 选择此配置，直接调用Compose不会生成SPICE参数。本机窗口启停不启动、停止或重建Windows。查看器以登录桌面的普通用户运行，手动transient unit，384MiB/1CPU/64任务，不开机或登录自启。默认以普通窗口打开，让原生菜单始终可见；需要时通过标题栏最大化。View → Fullscreen或Shift+F11切换全屏，全屏会隐藏菜单。禁用自动调整客体分辨率，保留Windows当前模式。
+
+**Options → Disable inputs** 每次新开窗口默认勾选：此窗口的鼠标移动、点击、滚轮和键盘均不传入Windows，QMP client仍可控制。人工接管时先停client，再取消勾选；重新勾选恢复仅观看。切换前松开按住的键和鼠标按钮。该选项只影响本机查看器，不会自动停止client，也不仲裁其他控制台。启动脚本在每个新查看器进程前重写独立私有的 `local-console-config/spicy/settings`，上次允许输入也不会改变下次仅观看的默认值，不修改用户全局查看器偏好。窗口已经运行时再次调用 `start` 保留当前输入模式。
 
 `control/spice.sock` 只供可信IO用户/组，无TCP端口，不挂宿主图形目录。关闭剪贴板、客体文件传输、查看器USB重定向和声音；关闭服务端图像/视频压缩，显示更新上限30Hz。这些是观看设置，与模型5FPS采样/30Hz动作切片分开，本机内存/CPU开销仍存在。原认证VNC继续作为远程入口。
 

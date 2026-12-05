@@ -27,7 +27,7 @@ Raw QMP can fully control the VM; mount it only for this trusted client. Do not 
 
 The QMP backend selects a **relative mouse** before releasing or injecting input, and restores the prior pointer mode on normal exit/SIGINT/TERM. With an absolute tablet selected, QEMU can route relative movement through PS/2 and button events through the tablet, causing a click to restore stale absolute coordinates. A private atomic `control/lumine-pointer-owner.json` records the prior device for recovery after SIGKILL; `--release-inputs` recovers both held inputs and this owned mode. Missing relative devices fail before evaluation. Do not change input devices or send manual console input while the client owns control. Windows pointer acceleration and the action protocol are unchanged.
 
-For a same-host window, use the optional [native SPICE console](../../deploy/qemu/README.md#native-local-console). It displays the virtual framebuffer independently of the client; manual input still requires stopping the client.
+For a same-host window, use the optional [native SPICE console](../../deploy/qemu/README.md#native-local-console). It displays the virtual framebuffer independently of the client. Its native **Options → Disable inputs** starts checked (view only) on every new launch; stop the client before unchecking it for manual control. The option does not pause the client.
 
 ## Native Windows configuration reference
 
