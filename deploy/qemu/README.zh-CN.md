@@ -50,6 +50,25 @@ python3 deploy/qemu/qga.py
 
 单 GPU 主机直通与宿主推理互斥，不能在宿主驱动占用时叠加 VFIO 定义。按宿主已批准流程核对准确 PCI function、IOMMU 组和持有者，保存原绑定/服务状态，记录计划暂停，仅正常停止本次批准的消费者并绑定准确设备，保持 HAPI/SSH/Tailscale。客体关机后等待设备重枚举，恢复原驱动/override/电源状态和原服务，验证一次真实宿主 GPU 请求。既有 FLR/重枚举风险继续保留，不交付自动切换、BIOS/GRUB 修改、开机绑定或常驻管理器。
 
+## 手动选择游戏资源配置
+
+`compose.game.yaml` 增加 **8 vCPU / 8 GiB 客体内存**、**8 CPU / 10 GiB 容器上限**及两个准确的 VFIO PCI function，保留原磁盘、固件、TPM、虚拟显示、认证和私有管理socket。基础定义仍为4核/4GiB。
+
+先按宿主规范取得明确交接授权，正常停止冲突的GPU消费者、将核实的两个function绑定到 `vfio-pci`，再在私有 `runtime.env` 设置（地址/组号以本机实际值为准）：
+
+```dotenv
+WINDOWS_VM_PROFILE=game
+WINDOWS_VM_GPU_PCI=0000:01:00.0
+WINDOWS_VM_AUDIO_PCI=0000:01:00.1
+WINDOWS_VM_VFIO_GROUP=16
+```
+
+`vm.sh` 据此选择叠加配置。启动已停止的游戏VM前要求宿主可用内存至少10GiB，核对只有这两个设备的准确隔离组、已绑定VFIO、设备节点和完整原盘/身份状态。脚本不会自行停止宿主服务或绑定PCI；填写这些值不等于获得宿主交接授权。若VM已经运行，`start` 只报告状态，不自动重建，应另查实际资源。
+
+`vm.sh stop` **只正常关闭Windows，不归还显卡、不恢复宿主模型**。要回基础桌面，先停client和Windows，按宿主已记录的人工恢复步骤归还原驱动/override/电源状态和服务，恢复 `WINDOWS_VM_PROFILE=desktop` 后启动Windows，并验证宿主GPU服务。不改BIOS/GRUB，不删除storage，不解绑仍运行客体的显卡。本机一次性交接状态和回退工具留在私有目录，这份配置不是自动模式管理器。
+
+Windows识别NVIDIA且驱动正常，不代表已获得游戏输出或取图链路；QMP/noVNC仍只显示虚拟显卡。启用模型输入前，直通游戏画面仍须单独证明。
+
 ## 激活
 
 客体激活不影响基础控制验收。若许可允许，可在关机后通过 QEMU `-acpitable` 受限只读挂载原 ACPI MSDM 表，尝试正常 OEM 激活。密钥不显示/导出到 Git、日志、镜像或命令参数；尝试时使用进程内 Windows 授权 API。OEM 版本与转移适用性可能不匹配专业版；失败不阻塞，不擅自降级、重装或清盘。实际是否尝试见验收记录。可选 `compose.oem.yaml` 需设置准确 `WINDOWS_OEM_TABLE` 路径，试验结束正常启动不叠加该文件。

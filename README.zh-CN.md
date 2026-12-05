@@ -25,6 +25,7 @@ client 现在支持独立的 **Ubuntu 24.04 CPU 容器**，通过 QMP 控制已�
 见 [Linux 安装](client/docs/INSTALL.zh-CN.md#linux-qemu)、[QEMU 部署](deploy/qemu/README.zh-CN.md)和[实际验收记录](deploy/qemu/ACCEPTANCE.md)。第一阶段覆盖虚拟显示桌面截图与 QMP 键鼠。**QMP/noVNC 不会采集直通 GPU 画面；Windows 桌面验收不代表原神、反作弊、独显游戏取图或模型游戏闭环通过。** 模型地址由私有配置提供，不需要重新部署 server。
 
 [启动器复制指南](deploy/qemu/GAME-TRANSFER.zh-CN.md)也提供将已有 SCP 暂存分批直拷到客体 C 盘的命令，不做逐文件 SHA256。
+可选[手动游戏配置](deploy/qemu/README.zh-CN.md#手动选择游戏资源配置)提供8核/8GiB和已核实的GPU直通，须另行取得宿主交接授权；游戏画面采集仍须单独确认。
 
 ## 总览
 

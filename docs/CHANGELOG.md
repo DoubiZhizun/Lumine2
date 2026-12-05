@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-05 — Explicit manual game profile and NVIDIA handoff
+
+- Add an opt-in game overlay with 8 vCPU / 8 GiB guest, 8 CPU / 10 GiB container limit and two explicitly configured VFIO functions; keep the desktop baseline unchanged.
+- Select the overlay through a private profile. Refuse startup unless the existing guest state is present, host available memory is at least 10 GiB, and the exact isolated two-function group is already bound to VFIO. Host service/device handoff remains a separately authorized manual operation.
+- Actual authorized deployment: normal Windows shutdown, private identity/configuration and host-state backup, planned pause of local host GPU inference/GDM/power service, and 3060/audio handoff. Guest reports 8 logical processors, 7.93 GiB usable RAM and NVIDIA 621.47 with device error code 0. HAPI/SSH/Tailscale and authenticated LAN console retained; remote model server unchanged.
+- Validation: Compose structure/merged resource and device contract, shell syntax, actual guest and Docker inventory, basic control-channel checks and document checks. No game, anti-cheat, real GPU game capture or model gameplay acceptance. Normal VM stop does not return the GPU; recovery is manual and preserves persistent guest state.
+
 ## 2026-12-05 — Direct launcher/game import into the existing C: disk
 
 - Add a finite QGA-assisted streaming-tar importer for an existing SCP staging directory. Batches use a private authenticated Docker-bridge endpoint and a temporary non-root container loopback relay, with durable destination-bound progress and authorized staging reclamation only after successful Windows tar exit. No per-file SHA256 is performed in direct mode.

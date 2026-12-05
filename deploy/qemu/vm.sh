@@ -3,6 +3,21 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 : "${LUMINE_VM_ENV:?Set LUMINE_VM_ENV to the private runtime.env file}"
 compose=(docker compose --env-file "$LUMINE_VM_ENV" -f "$here/compose.yaml")
+profile=$(python3 - "$LUMINE_VM_ENV" <<'PY_PROFILE'
+from pathlib import Path
+import sys
+values={}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    if '=' in line and not line.lstrip().startswith('#'):
+        key,value=line.split('=',1);values[key.strip()]=value.strip().strip('"').strip("'")
+profile=values.get('WINDOWS_VM_PROFILE','desktop')
+if profile not in ('desktop','game'):raise SystemExit('Unknown Windows VM profile')
+print(profile)
+PY_PROFILE
+)
+if [[ "$profile" == game ]]; then
+  compose+=(-f "$here/compose.game.yaml")
+fi
 case "${1:-help}" in
   start)
     if [[ "$(docker inspect --format '{{.State.Running}}' lumine-windows 2>/dev/null || true)" == true ]]; then
@@ -28,7 +43,21 @@ assert shutil.disk_usage(runtime).free >= 50*1024**3, 'Less than 50 GiB real hos
 status=subprocess.run(['docker','inspect','--format','{{.State.Running}}','lumine-windows'],capture_output=True,text=True)
 if status.stdout.strip() != 'true':
     memory={line.split(':')[0]:int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:')}
-    assert memory['MemAvailable'] >= 6*1024**3, 'Need >=6 GiB available memory for the 4 GiB desktop VM and host headroom'
+    game=values.get('WINDOWS_VM_PROFILE','desktop')=='game'
+    needed=(10 if game else 6)*1024**3
+    assert memory['MemAvailable'] >= needed, f'Need >={needed//1024**3} GiB available memory for the selected VM and host headroom'
+    if game:
+        import re
+        devices=[values.get('WINDOWS_VM_GPU_PCI',''),values.get('WINDOWS_VM_AUDIO_PCI','')]
+        group=values.get('WINDOWS_VM_VFIO_GROUP','')
+        assert re.fullmatch(r'[0-9]+',group), 'Set the exact reviewed VFIO group'
+        assert len(set(devices))==2 and all(re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]',b) for b in devices), 'Set two exact PCI functions'
+        for bdf in devices:
+            pci=Path('/sys/bus/pci/devices')/bdf
+            assert (pci/'driver').resolve().name=='vfio-pci', 'Host GPU handoff must be completed manually first'
+            assert (pci/'iommu_group').resolve().name==group, 'IOMMU group changed'
+            assert {p.name for p in (pci/'iommu_group/devices').iterdir()}==set(devices), 'Unexpected device in IOMMU group'
+        assert (Path('/dev/vfio')/group).exists(), 'VFIO group is unavailable'
 print('Existing guest disk/firmware/TPM and resource checks passed; no installation requested.')
 PY
     "${compose[@]}" up -d --pull never

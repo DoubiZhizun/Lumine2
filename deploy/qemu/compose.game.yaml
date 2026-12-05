@@ -1,0 +1,18 @@
+# Apply only after an authorized manual host GPU handoff.
+services:
+  windows:
+    environment:
+      CPU_CORES: "8"
+      RAM_SIZE: "8G"
+      ARGUMENTS: >-
+        -device pcie-root-port,id=gpuport,bus=pcie.0,chassis=16
+        -device vfio-pci,host=${WINDOWS_VM_GPU_PCI:?Set the exact GPU PCI function},id=passed-gpu,bus=gpuport,addr=0x0,multifunction=on,rombar=0
+        -device vfio-pci,host=${WINDOWS_VM_AUDIO_PCI:?Set the exact audio PCI function},id=passed-audio,bus=gpuport,addr=0x0.1
+    devices:
+      - /dev/vfio/vfio:/dev/vfio/vfio
+      - /dev/vfio/${WINDOWS_VM_VFIO_GROUP:?Set the reviewed IOMMU group}:/dev/vfio/${WINDOWS_VM_VFIO_GROUP}
+    ulimits:
+      memlock: {soft: 10737418240, hard: 10737418240}
+    mem_limit: 10g
+    memswap_limit: 10g
+    cpus: "8.0"

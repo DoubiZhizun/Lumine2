@@ -50,6 +50,25 @@ The screenshot command deliberately saves an inspected image; remove that exact 
 
 On a single-GPU host, passthrough conflicts with host inference. Do not overlay a VFIO device definition while the host driver holds it. Follow the host's current approved handoff procedure: inspect exact PCI functions/IOMMU group and holders, preserve original bindings/service states, record the planned pause, gracefully stop only approved consumers, bind only those functions, and retain HAPI/SSH/Tailscale. After guest shutdown, wait for devices to reappear, restore original drivers/overrides/power state and previously running services, and verify a real host GPU request. Prior FLR/re-enumeration issues mean repeated switching is not proven; no automatic switch, BIOS/GRUB changes, boot-time GPU binding or permanent manager is installed here.
 
+## Manually selected game profile
+
+`compose.game.yaml` adds **8 vCPU / 8 GiB guest RAM**, an **8-CPU / 10 GiB container ceiling**, and exactly two reviewed VFIO PCI functions. It retains the original disk, firmware, TPM, virtual display, authentication and private management sockets. The base definition stays at 4 vCPU / 4 GiB.
+
+After an explicitly authorized host handoff has stopped conflicting host GPU consumers and bound the reviewed functions to `vfio-pci`, set these values in the private `runtime.env` (replace the PCI addresses/group for that host):
+
+```dotenv
+WINDOWS_VM_PROFILE=game
+WINDOWS_VM_GPU_PCI=0000:01:00.0
+WINDOWS_VM_AUDIO_PCI=0000:01:00.1
+WINDOWS_VM_VFIO_GROUP=16
+```
+
+`vm.sh` selects the overlay from this profile. Before starting an exited game VM it requires at least 10 GiB host available memory, the exact two-device isolated IOMMU group already on VFIO, the VFIO node and the existing guest identity/disk contract. It never stops host services or rebinds PCI devices itself. Merely setting profile values is not permission to perform a host handoff. Inspect any already running VM separately: `start` reports its status instead of recreating it.
+
+Normal `vm.sh stop` shuts down Windows only; it **does not return the GPU or restart host inference**. To return to desktop mode, first stop the client and shut down Windows, follow the host's recorded manual recovery procedure to restore original drivers/overrides/power and services, restore `WINDOWS_VM_PROFILE=desktop`, then start Windows and verify host GPU service recovery. Do not change BIOS/GRUB, delete storage, or detach a live guest's GPU. The host-specific one-shot handoff state/rollback stays private; this overlay is not an automatic mode manager.
+
+Windows detecting a working NVIDIA driver does not establish a game output or capture path. QMP/noVNC still sees the virtual display; a passed-through game output must be demonstrated separately before model input.
+
 ## Activation
 
 Guest activation is independent of boot/capture/input tests. An optional, properly licensed OEM firmware experiment must use a read-only restricted ACPI MSDM table via QEMU `-acpitable`, with the guest shut down first. Never display/export a product key into Git, logs, image layers or CLI arguments; use Windows licensing APIs in process if attempting activation. Host OEM edition and transfer eligibility may differ from guest Professional. Failure is nonblocking; do not downgrade, reinstall or erase the guest to force activation. The acceptance record states what was actually attempted. `compose.oem.yaml` is an optional overlay requiring an exact `WINDOWS_OEM_TABLE` path; leave it out of normal startup after the experiment.

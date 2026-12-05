@@ -10,7 +10,7 @@ Based on user fork main `ff7a377922ff1f8510bcc21fb90b88a098ffe0e5`, delivered on
 | Check | Actual result |
 |---|---|
 | Persistent Windows | Existing Windows 11 Professional 26300.9457 reused; no reinstall/downgrade or disk replacement. 220 GiB qcow2 with original TPM/firmware/MAC retained. |
-| VM resources | Desktop smoke: 4 vCPU / 4 GiB guest; 6 GiB container. An 8 GiB game configuration has not been accepted. |
+| VM resources | Initial desktop smoke: 4 vCPU / 4 GiB guest; 6 GiB container. The subsequent 8 GiB resource/GPU handoff is recorded separately below; game workload remains untested. |
 | KVM, TPM, secure boot | KVM enabled/present; Windows TPM present/ready; secure boot true. |
 | Native Linux package | Real `python -m lumine2_client` entry in Ubuntu 24.04 / Python 3.12, UID 10001; no pywin32/WGC/WinDLL import on QMP startup. No client GPU or local model. |
 | Client regressions | 21 tests: 18 passed, 3 Windows installer tests skipped because the Ubuntu image has no `pwsh`. Windows backend source retained; native Windows client runtime not retested. |
@@ -26,6 +26,24 @@ Based on user fork main `ff7a377922ff1f8510bcc21fb90b88a098ffe0e5`, delivered on
 | Basic console | Initial loopback noVNC: unauthenticated 401, existing private credentials authenticated 200; SSH forwarding available. Subsequently, the user authorized the restricted LAN relay described below; no firewall change. RDP login not tested. |
 | Cleanup | No synthetic guest process/files, running client or temporary frames left at delivery. Windows remains available, client stopped. No scheduled task, policy bypass or host manager created. |
 | Original host services | HAPI/SSH/Tailscale path and original services preserved; workstation health snapshot ok. GPU stayed on the host, so no VFIO handoff/recovery was performed in this phase. |
+
+## Subsequent authorized game-resource / GPU handoff
+
+After the file copy, the user explicitly approved switching from the desktop configuration. The original Windows was shut down normally; small firmware/TPM/configuration files and original host device/service state were backed up privately. No disk, partition, game files or Windows installation was replaced.
+
+| Check | Actual result |
+|---|---|
+| Memory admission | Host has 14.84 GiB physical RAM. After normal Windows shutdown and the approved host-consumer stops, available memory was 10.06 GiB, passing the 10 GiB admission floor. |
+| Actual resources | Docker limit 8 CPUs / 10 GiB RAM, no additional container swap. Guest reports 8 logical processors and 7.93 GiB usable RAM from the 8 GiB QEMU allocation. |
+| GPU ownership | Only the reviewed NVIDIA GPU and audio functions were rebound from host drivers to VFIO. No BIOS/GRUB/boot-time binding changes or force-kill of unknown consumers. |
+| Guest NVIDIA | RTX 3060 Laptop GPU, driver 32.0.16.2147 (621.47), ConfigManagerErrorCode 0. VirtIO virtual graphics also remains present and healthy. This checks driver recognition, not game output or rendering performance. |
+| Independent control | HAPI Hub/Runner, SSH and Tailscale remain active. VM container is healthy; the existing LAN console returns 401 without authentication and 200 with the existing credentials. The on-demand host health snapshot passed with local inference deliberately registered as stopped. |
+| Host consumers | Local `gpu-inference`, GDM and nvidia-powerd are deliberately stopped while Windows owns the GPU. Local GPU-dependent assistant/embedding/transcription functions are unavailable until the GPU is returned. The remote Lumine model server was not changed. |
+| Persistence / capacity | Original C: retained, no G: attached. C: free 39.15 GiB after this boot; free space changes over time. |
+| Lifecycle | An explicitly invoked finite one-shot handoff exited after success. No daemon, timer, boot passthrough or automatic mode switching was installed. `vm.sh` reads the private selected profile; stopping Windows alone does not return the GPU. |
+| Recovery | Original bindings/power/service state and a manual recovery helper are saved privately. This switch leaves Windows owning the GPU; the new helper was syntax-checked but a return cycle was not run during this switch. Earlier prototype recovery evidence is distinct. |
+
+Short post-start host available memory was 2.71 GiB; this is not game-load or long-running stability evidence. The client remains stopped. **No launcher/update, game/anti-cheat, passed-through game display/capture or model game loop was tested.** QMP/noVNC remains the virtual display. [Game profile and manual recovery boundary](README.md#manually-selected-game-profile) / [中文操作边界](README.zh-CN.md#手动选择游戏资源配置).
 
 ## Optional OEM activation
 
