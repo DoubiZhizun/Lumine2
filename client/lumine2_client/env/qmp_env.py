@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import string
-import threading
 import time
 import uuid
 
@@ -170,8 +169,7 @@ class QMPGameEnv(GeneralGameEnv):
         self._frame_name = f'lumine-{uuid.uuid4().hex}.ppm'
         self._local_frame = self._frame_dir / self._frame_name
         self._guest_frame = str(guest / self._frame_name)
-        self._capture_thread = None
-        self._capture_stop = threading.Event()
+        self._capture_duration_ms = None
         self._closed_qmp = False
         # Advisory process lock survives neither exit nor container deletion.
         self._owner = (Path(qmp_socket).parent / 'lumine-input.lock').open('a')
@@ -202,22 +200,40 @@ class QMPGameEnv(GeneralGameEnv):
             raise
 
     def _init_capture(self):
-        def capture():
-            try:
-                while not self._capture_stop.is_set():
-                    started = time.monotonic()
-                    self.qmp.call('screendump', {'filename': self._guest_frame, 'format': 'ppm'})
-                    frame = cv2.imread(str(self._local_frame), cv2.IMREAD_COLOR)
-                    if frame is None or frame.shape != (1080, 1920, 3):
-                        raise RuntimeError('QMP virtual display must be 1920x1080 BGR; inspect Windows display settings')
-                    if time.monotonic() - started > self.max_frame_age_seconds:
-                        raise RuntimeError('QMP screenshot exceeded freshness limit')
-                    self._store_frame(frame)
-                    self._capture_stop.wait(max(0, 1 / self.obs_fps - (time.monotonic() - started)))
-            except Exception as exc:
-                self._capture_failed(exc)
-        self._capture_thread = threading.Thread(target=capture, name='qmp-capture', daemon=True)
-        self._capture_thread.start()
+        self._capture_frame()
+
+    def _capture_frame(self):
+        # Capture at the observation boundary instead of reading a periodic
+        # 5-Hz cache, which otherwise adds 0..200 ms of independent frame age.
+        self._check_stop()
+        started, started_at = time.monotonic(), time.time()
+        try:
+            self.qmp.call('screendump', {'filename': self._guest_frame, 'format': 'ppm'})
+            frame = cv2.imread(str(self._local_frame), cv2.IMREAD_COLOR)
+            if frame is None or frame.shape != (1080, 1920, 3):
+                raise RuntimeError('QMP virtual display must be 1920x1080 BGR; inspect Windows display settings')
+            if time.monotonic() - started > self.max_frame_age_seconds:
+                raise RuntimeError('QMP screenshot exceeded freshness limit')
+            self._check_stop()
+            # Use request start as a conservative timestamp: QMP/file/copy
+            # latency must remain visible rather than resetting frame age.
+            self._store_frame(frame, captured_monotonic=started, captured_at_unix=started_at)
+            self._capture_duration_ms = (time.monotonic() - started) * 1000
+        except Exception as exc:
+            self._capture_failed(exc)
+            raise
+
+    def _get_obs(self):
+        self._capture_frame()
+        return super()._get_obs()
+
+    def observe(self):
+        # Refresh before the inherited stale-frame guard, including after a
+        # long model response. Failed captures can never reuse the old cache.
+        self._capture_frame()
+        frame, metadata = super().observe()
+        metadata['observation_capture_duration_ms'] = self._capture_duration_ms
+        return frame, metadata
 
     def reset(self, seed=None, options=None):
         self._check_stop()
@@ -249,9 +265,6 @@ class QMPGameEnv(GeneralGameEnv):
         try:
             super().close()
         finally:
-            self._capture_stop.set()
-            if self._capture_thread:
-                self._capture_thread.join(timeout=4)
             try:
                 self.inputs.release_all()
             finally:

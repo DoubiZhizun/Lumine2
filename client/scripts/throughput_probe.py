@@ -157,8 +157,8 @@ def install_hooks(metrics):
 
     store = GeneralGameEnv._store_frame
     @wraps(store)
-    def store_frame(self, frame):
-        result = store(self, frame)
+    def store_frame(self, frame, **kwargs):
+        result = store(self, frame, **kwargs)
         metrics.record('capture', frame_id=self.frame_num)
         return result
     GeneralGameEnv._store_frame = store_frame

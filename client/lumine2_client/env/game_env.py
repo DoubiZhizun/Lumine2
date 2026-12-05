@@ -167,8 +167,11 @@ class GeneralGameEnv(gym.Env):
 
         self.capture_control = capture.start_free_threaded()
 
-    def _store_frame(self, frame):
-        captured_monotonic, captured_at_unix = time.monotonic(), time.time()
+    def _store_frame(self, frame, *, captured_monotonic=None, captured_at_unix=None):
+        if captured_monotonic is None:
+            captured_monotonic = time.monotonic()
+        if captured_at_unix is None:
+            captured_at_unix = time.time()
         snapshot = frame.copy()
         with self.frame_lock:
             self.frame_buffer = snapshot

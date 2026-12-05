@@ -27,6 +27,8 @@ API、提示词、5 FPS 观察、30 Hz 动作、六片协议、BGR 帧和 1280×
 
 QMP后端在释放或注入输入前选择 **相对鼠标设备**，正常退出/SIGINT/TERM后恢复之前的指针模式。若绝对Tablet优先，QEMU可能将相对移动送到PS/2、按钮送到Tablet，点击就会恢复Tablet旧坐标。私有原子记录 `control/lumine-pointer-owner.json` 保存原设备，SIGKILL后 `--release-inputs` 同时恢复按住输入及所接管的模式；缺少相对鼠标时在评测前拒绝。client控制期间不要热改输入设备或并行发送人工控制台输入。未改Windows鼠标加速或动作协议。
 
+QMP在每次请求观察时重新采集虚拟屏，替代独立定时的5Hz截图缓存；采集失败会拒绝观察，不回退到旧图。`observation_age_ms`从QMP请求开始保守计时，包含截图/文件读取/复制耗时，另用 `observation_capture_duration_ms` 单列采集成本。原生Windows回调、模型图像缩放与六片动作协议沿用原行为。按需采集成本位于批次交接处，实际采样/动作吞吐须与5/30Hz目标分别测量；帧龄降低本身不证明误点已解决。
+
 同机观看可用[本机SPICE原生窗口](../../deploy/qemu/README.zh-CN.md#native-local-console)，独立于client显示虚拟帧缓冲；原生 **Options → Disable inputs** 每次新开默认勾选（仅观看），先停止client，再取消勾选进行人工控制。该选项不会自动暂停client。
 
 ## 原生 Windows 配置参考

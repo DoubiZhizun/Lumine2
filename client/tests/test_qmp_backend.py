@@ -13,6 +13,8 @@ import time
 import unittest
 from unittest.mock import patch, Mock
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -173,6 +175,50 @@ class BackendTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'paused'):env._assert_game_focus()
         env.qmp.call.return_value={'running':True};env.frame_captured_monotonic-=3
         with self.assertRaisesRegex(RuntimeError,'fresh'):env._assert_game_focus()
+
+    def capture_env(self):
+        env=QMPGameEnv.__new__(QMPGameEnv)
+        env.stop_event=threading.Event();env.running=True
+        env.capture_error=None;env.capture_closed=threading.Event()
+        env.frame_lock=threading.Lock();env.frame_num=1
+        env.frame_buffer=np.zeros((1080,1920,3),dtype=np.uint8)
+        env.frame_captured_monotonic=time.monotonic()-10
+        env.frame_captured_at_unix=time.time()-10
+        env.max_frame_age_seconds=2;env.action_duration=1/30
+        env._guest_frame='/frames/test.ppm';env._local_frame=Path('/frames/test.ppm')
+        env.qmp=Mock();env.qmp.call.return_value={'running':True}
+        return env
+
+    def test_observe_refreshes_after_idle_and_preserves_capture_latency(self):
+        env=self.capture_env()
+        def transport(command,args=None):
+            if command=='screendump':time.sleep(.02)
+            return {'running':True}
+        env.qmp.call.side_effect=transport
+        frames=[np.full((1080,1920,3),n,dtype=np.uint8) for n in (21,42)]
+        with patch('lumine2_client.env.qmp_env.cv2.imread',side_effect=frames):
+            first,one=env.observe();second,two=env.observe()
+        self.assertEqual((int(first[0,0,0]),int(second[0,0,0])),(21,42))
+        self.assertGreater(two['observation_frame_id'],one['observation_frame_id'])
+        self.assertGreaterEqual(two['observation_age_ms'],20)
+        self.assertGreaterEqual(two['observation_capture_duration_ms'],20)
+        self.assertLess(two['observation_age_ms'],env.max_frame_age_seconds*1000)
+
+    def test_capture_failure_cannot_fall_back_to_cached_frame(self):
+        env=self.capture_env()
+        with patch('lumine2_client.env.qmp_env.cv2.imread',return_value=None):
+            with self.assertRaisesRegex(RuntimeError,'1920x1080'):env.observe()
+        self.assertTrue(env.capture_closed.is_set())
+        self.assertEqual(env.frame_num,1)
+        with self.assertRaisesRegex(RuntimeError,'Capture failed'):env._assert_game_focus()
+
+    def test_stop_during_capture_does_not_publish_a_frame(self):
+        env=self.capture_env()
+        def transport(command,args=None):env.stop_event.set();return {}
+        env.qmp.call.side_effect=transport
+        with patch('lumine2_client.env.qmp_env.cv2.imread',return_value=env.frame_buffer):
+            with self.assertRaises(KeyboardInterrupt):env.observe()
+        self.assertEqual(env.frame_num,1)
 
     def test_logging_does_not_keep_nested_frames_without_opt_in(self):
         out=io.StringIO(); logger=StepLogger(out,record_frames=False,console_enabled=False)
