@@ -75,6 +75,63 @@ Present cadence was measured with the [official PresentMon 2.6.1 console applica
 
 **Still unverified:** long-running play/performance, game-update/repair workflows, repeatable compatibility across anti-cheat updates, independent NVIDIA-output capture, broad task/combat competence and reliable repeated GPU switching. This is a short game-control smoke test, not a full gameplay or stability acceptance.
 
+<a id="throughput-run"></a>
+
+## Per-second throughput: user-accepted partial run
+
+A 600-second test was requested. The user then requested an immediate stop because Windows “Enhance pointer precision” might still be enabled, and explicitly accepted the elapsed minutes as the result. **This is 257 complete one-second windows (4 minutes 17 seconds), not a completed ten-minute test.** Start: 2026-12-05 **21:00:49 Asia/Shanghai** (13:00:49 UTC); normal container exit at 21:05:06. No mouse setting was changed or confirmed, and click accuracy is not evaluated by this run.
+
+The numeric probe wrapped the existing capture, observation, HTTP and input functions without changing model parameters, prompt policy, scheduling or input values. The ordinary configured Genshin objective was used. Measurements started at the first successful model sample. Every completed action slice was timestamped separately; rates below are actual event counts divided by 257 full seconds. An earlier diagnostic startup failed before any sample because its read-only script lacked read permission; that attempt is excluded. The final partial second remains in raw evidence, outside the full-second means.
+
+| Actual rate | Mean / second | Median one-second count | P05–P95 one-second count |
+|---|---:|---:|---:|
+| Captured frames | **4.996** | 5 | 5–5 |
+| Model observation samples | **4.747** | 5 | 4–5 |
+| Unique sampled capture frames | **4.720** | 5 | 4–5 |
+| Successful HTTP replies | **4.743** | 5 | 4–5 |
+| Completed six-slice batches | **4.739** | 5 | 4–5 |
+| Completed action slices, including no-ops | **28.436** | 29 | 24–30 |
+| Nonzero action slices | **23.012** | 26 | 5–29 |
+
+The 30 Hz action target is a logical slice cadence, not a promise of 30 changed OS input events or 30 rendered game frames. The measured 28.436 Hz is about **94.8%** of that target; this test did not sustain exact 5/30 throughout. Ordinary six-slice batches had median **204.33 ms**, P95 211.01 ms. Handoff gaps had median **1.07 ms**, P99 157.89 ms, maximum 279.22 ms. No completed-request HTTP, parse or capture errors occurred. Client JSONL contained 1,218 completed batches, one interrupted batch and one cancelled request on the requested stop; the private held-input ledger was empty. Exit 0, no OOM, VM ID/PID/start unchanged. The client remains stopped; no automatic restart was installed.
+
+| Reply group | Count in full-second window | Response median / P95 | Completion tokens median | Server latency median | Server GPU-wall field median |
+|---|---:|---:|---:|---:|---:|
+| Action only | 1,183 | **124.15 / 152.60 ms** | **16** | 116.90 ms | 112.06 ms |
+| Includes thought | 36 | **332.39 / 434.93 ms** | **65.5** | 325.55 ms | 321.03 ms |
+
+The user's approximately 130 ms figure is consistent with the ordinary action requests. Thought replies emitted substantially more tokens and had longer server-reported processing time; the longer rounds are therefore primarily associated with server generation rather than a large client/network delay. These GPU-wall values came from the model API response, not an independent remote GPU-utilization measurement. The run does not isolate every causal contribution of context length, prefill, decode and compaction, and no remote service setting was changed.
+
+The optional `scripts/throughput_probe.py` entry and offline `scripts/analyze_throughput.py` exporter are included in the client image; default startup stays uninstrumented. Four tests cover interrupted slices, the finite deadline, partial-second exclusion, prefix protection and write-failure cleanup behavior; the image's complete suite is 25 tests (22 pass, 3 native installer cases skipped without pwsh). Raw per-second/request/event data and plots stay private; [reproduction commands](../../client/docs/INSTALL.md#exact-per-second-throughput-recording-linuxqmp) / [中文说明](../../client/docs/INSTALL.zh-CN.md#每秒吞吐记录linuxqmp).
+
+### Timing boundaries and QMP cost follow-up
+
+The user reported roughly 4.99 samples/s on the native machine and requested checking HTTP boundaries and QEMU costs. The existing log/source audit and a separate finite **no-model, no-nonzero-input** cost probe established:
+
+| Stage | Median | P95 | Interpretation |
+|---|---:|---:|---|
+| Local JPEG preprocessing to HTTP start | 4.56 ms action / 4.93 ms thought | 6.67 / 6.89 ms | Excluded from the reported HTTP response latency. |
+| Request / native response JSON processing | 0.018 / 0.018 ms | 0.056 / 0.040 ms | Measured separately by the original client. |
+| Client HTTP minus server handler duration | 3.76 ms action / 3.72 ms thought | 6.31 / 5.94 ms | Residual client/HTTP/transport work; not a measurement of pure network RTT. |
+| QMP screendump command | 7.32 ms | 11.86 ms | PPM path actually used by the client, including shared-lock acquisition and command acknowledgement. |
+| PPM read / BGR decode | 6.56 ms | 9.63 ms | Client-side file read and decoding. |
+| Frame copy | 1.09 ms | 4.31 ms | Separate store/copy measurement. |
+| Whole capture path | **16.29 ms** | **32.19 ms** | Directly measured per capture; not a sum of independent medians. Max 62.75 ms in 77 captures. |
+| QMP input command acknowledgement | **0.87 ms** | **1.94 ms** | 150 zero-relative-motion probes while capture continued. No pointer movement or clicks; this is not guest input-to-display latency. |
+| Input command lock wait | 0.0007 ms | 0.51 ms | Max 6.15 ms. |
+| VM status command | 0.49 ms | 0.71 ms | 302 samples; max 12.74 ms, including occasional shared-lock contention. |
+| Held-input ledger update | 0.033 ms | 0.088 ms | 200 local writes with a fake transport, no real keyboard injection. Not a keyboard round-trip benchmark. |
+| Empty six-slice batch, no model | **204.24 ms** | **213.49 ms** | 50 batches using the real environment/capture; local baseline near **4.90 batches/s**, not 4.99. |
+
+The HTTP timer begins after request JSON serialization and ends when `requests` returns the full non-streamed response body. It excludes screenshot capture, JPEG preprocessing and later response parsing. The optional probe's raw `request_ms` ends before extracting diagnostic metadata; paired native logs include an additional median **0.140 ms**, P95 0.172 ms, max 0.316 ms from instrumentation. This does not explain the hundreds-of-milliseconds difference. Server `_gpu_wall_ms` is a **wall-clock section** around server CPU/GPU work and synchronization, not a CUDA-kernel-only duration.
+
+There are two real client-side issues to retain rather than attributing all loss to the model:
+
+- `GeneralGameEnv._execute_one_step` checks realtime/focus state before starting its per-slice deadline. On QMP, the periodic VM-status RPC can therefore add time outside the 33.33 ms slice budget. Linux wait/scheduling overhead also contributes. This agrees with the 204–205 ms batch measurements; it differs from the much cheaper native Windows foreground query/high-resolution wait path. The core scheduler was **not changed during this investigation**.
+- Background QMP capture is independently paced at 5 FPS. The model samples a cached frame: cache-frame age median **101.75 ms**, P95 191.45 ms, max 220.12 ms in this run. This age is outside the HTTP timer and can affect control responsiveness even though capture itself takes about 16 ms. It is a capture/sampling-phase issue, not proof that pointer precision alone caused inaccurate clicks.
+
+The Linux run therefore has both local cadence overhead and model-wait gaps. Frame age is a further responsiveness limit that the 4.747 FPS count does not describe. A comparison against native 4.99 FPS should align these definitions, task/context, output tokens and server timing; no same-scene native A/B result was available. Pointer settings, core timing/capture policy, Windows resources and remote model configuration were left unchanged. The optional `scripts/qmp_cost_probe.py` reproduces the no-model cost probe after stopping the sole input owner; it does not restart the benchmark or issue nonzero inputs.
+
 ## Optional OEM activation
 
 The original MSDM table was mounted read-only during an explicit normal shutdown/start experiment. Windows could see the firmware key, but installation through the licensing API did not succeed. The captured managed exception code was `0x80131500`; Windows remained Professional, unactivated (LicenseStatus 5, status reason `0xC004F034`). The underlying edition/license mismatch or eligibility reason was **not established**, and the generic exception must not be treated as proof of a Home-only key. The key was not printed, exported into Git/images, or placed in command arguments. The base configuration without MSDM mount was restored by normal guest shutdown/start. This is nonblocking.

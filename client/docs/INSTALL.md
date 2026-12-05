@@ -52,6 +52,42 @@ client/scripts/client.sh stop
 Six-slice batches target 200 ms. Distinguish response latency, batch execution/handoff gaps and game rendering FPS. Valid no-op actions do not prove movement; deliberately cancelled/discarded records on stop are not model failures. See [measured results and limits](../../deploy/qemu/ACCEPTANCE.md).
 
 
+### Exact per-second throughput recording (Linux/QMP)
+
+After confirming the game/foreground and stopping/removing any old named client, the optional diagnostic entry runs the same inference/action loop with numeric timing hooks. It does not modify prompts, model parameters, input values or scheduling. Rebuild the client image to include the scripts, then run from the repository root with private deployment paths already configured:
+
+```bash
+docker compose --env-file "$LUMINE_DEPLOY_ENV" -f client/compose.linux.yaml \
+  run --rm --no-deps --name lumine-client --entrypoint python client \
+  scripts/throughput_probe.py --duration 600 --metrics-prefix /logs/throughput-001 \
+  --game genshin_impact_cn --target-ready --max-steps 0 \
+  --execution-data-path /logs/throughput-001.client.jsonl
+```
+
+The clock starts at the first successful model observation; the finite deadline sets the normal stop event and releases inputs. A manual stop is allowed at any time. Always use a new metrics prefix. Default launch remains uninstrumented. Numeric `.events.jsonl`, complete one-second `.seconds.jsonl` and `.origin.json` files contain no screenshots or authentication headers; the normal client JSONL stays private.
+
+Analyze offline on a host with Python (matplotlib is needed only for optional `--plot`):
+
+```bash
+python3 client/scripts/analyze_throughput.py \
+  --metrics-prefix /absolute/private/logs/throughput-001 \
+  --client-log /absolute/private/logs/throughput-001.client.jsonl \
+  --out-dir /absolute/private/report --plot
+```
+
+Outputs include `per-second.csv`, `per-request.csv`, `long-handoffs.csv`, `summary.json` and optionally `throughput.png`. Capture, model samples, unique sampled frames, successful replies, completed action slices and nonzero slices are counted separately. Slice throughput is measured at each actual slice completion, not inferred as six times the batch count. Input-event count is not action Hz or game rendering FPS. A manually stopped final partial second stays in raw evidence and is excluded from full-second averages; `complete_window=false` prevents treating a partial run as a completed ten-minute test. Measurement output failure stops the run without blocking input cleanup. See [actual measured results](../../deploy/qemu/ACCEPTANCE.md#throughput-run).
+
+
+To inspect QMP overhead without model requests or nonzero input, stop the existing client first, then run the finite probe with the same private mounts:
+
+```bash
+docker compose --env-file "$LUMINE_DEPLOY_ENV" -f client/compose.linux.yaml \
+  run --rm --no-deps --entrypoint python client scripts/qmp_cost_probe.py
+```
+
+It measures PPM capture/decode/copy, shared-lock/command round trips, empty action batches, zero mouse displacement and a separate fake-transport ledger-write test. Command acknowledgement is not game input-to-display latency. It holds the normal sole-client lock, records no images and does not change pointer settings. HTTP, cache-frame age and action scheduling costs have separate meanings; see the [timing-boundary audit](../../deploy/qemu/ACCEPTANCE.md#throughput-run).
+
+
 ## Native Windows installation
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">

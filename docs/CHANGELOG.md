@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-05 — Exact per-second throughput probe and accepted partial run
+
+- Add opt-in numeric event instrumentation, offline CSV/JSON/plot analysis and a finite no-model QMP cost probe; package the scripts in the independent client image. Preserve the original capture, inference, prompt/model and input scheduling paths; default startup remains uninstrumented.
+- Record capture/model sample/unique frame/reply/batch/slice/nonzero-slice rates separately. Count actual slice completions and exclude partial final seconds; output failure requests a normal stop without preventing key-up cleanup.
+- User requested 600 seconds, then stopped over unconfirmed pointer precision and accepted the elapsed data. Report **257 full seconds**, not ten minutes: capture 4.996 FPS, samples 4.747 FPS and action slices 28.436 Hz. Action-only response median 124.15 ms/16 tokens versus thinking 332.39 ms/65.5 tokens; full evidence and limits are in acceptance. No click-accuracy claim or mouse-setting change.
+- Audit HTTP boundaries and separately measure capture/injection: HTTP excludes capture/JPEG; capture median16.29 ms, zero-displacement QMP acknowledgement0.87 ms, no-model batches204.24 ms. Retain actual limitations: VM-status checks outside slice deadlines and median101.75 ms cached-frame age. No core scheduler/capture or pointer-setting change was applied.
+- Normal user-requested stop: exit 0, no OOM, empty held state and unchanged running VM. Earlier pre-sample permission failure excluded. Validation: four probe/analysis guard tests plus existing image regressions; no server or root Dockerfile change.
+
 ## 2026-12-05 — Live Genshin control and client-cycle verification
 
 - Inspect the real game on the existing 1080p VirtIO surface. Confirm short camera/movement input through the unchanged Linux QMP backend and the existing model service; distinguish initially valid no-op responses from actual nonzero control.

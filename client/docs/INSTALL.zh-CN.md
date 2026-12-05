@@ -52,6 +52,42 @@ client/scripts/client.sh stop
 日志中的六片动作以200ms为目标，推理响应、批次执行/交接间隔和游戏渲染FPS分别判断；合法空动作不证明角色移动，主动停止后的cancelled/discarded记录不应算作模型失败。实测与局限见[验收](../../deploy/qemu/ACCEPTANCE.md)。
 
 
+### 每秒吞吐记录（Linux/QMP）
+
+先确认实际游戏画面/焦点，停止并移除旧的同名client。可选测量入口只给原推理/动作循环加数值计时，不改提示词、模型参数、输入值或调度。重新构建client镜像后，在仓库根目录、私有路径配置就绪时运行：
+
+```bash
+docker compose --env-file "$LUMINE_DEPLOY_ENV" -f client/compose.linux.yaml \
+  run --rm --no-deps --name lumine-client --entrypoint python client \
+  scripts/throughput_probe.py --duration 600 --metrics-prefix /logs/throughput-001 \
+  --game genshin_impact_cn --target-ready --max-steps 0 \
+  --execution-data-path /logs/throughput-001.client.jsonl
+```
+
+从第一次成功模型采样开始计时，到期设置原有停止事件并释放输入，也可随时人工停止。每次使用新的metrics前缀，普通启动默认不启用计量。数值 `.events.jsonl`、完整一秒窗口 `.seconds.jsonl`、`.origin.json` 不记录截图或鉴权头；原client JSONL仍留私有目录。
+
+宿主Python离线分析（只有可选 `--plot` 需要matplotlib）：
+
+```bash
+python3 client/scripts/analyze_throughput.py \
+  --metrics-prefix /absolute/private/logs/throughput-001 \
+  --client-log /absolute/private/logs/throughput-001.client.jsonl \
+  --out-dir /absolute/private/report --plot
+```
+
+输出逐秒/逐请求CSV、长交接CSV、汇总JSON及可选曲线图。分别计数截图、模型采样、独立采样帧、成功响应、动作完成切片与非空切片；切片率在每次真实完成时计数，不用“批次数×6”估计。输入事件数不等于动作Hz或游戏渲染FPS。人工提前停止的末尾不足一秒留原日志，但不混入整秒平均，`complete_window=false` 不会把部分数据写成完整十分钟。计量写盘故障会请求停止，保持输入释放路径可运行。见[实际吞吐结果](../../deploy/qemu/ACCEPTANCE.md#throughput-run)。
+
+
+只检查QMP开销而不请求模型或发送非零输入时，先停现有client，再用相同私有挂载运行有限时探针：
+
+```bash
+docker compose --env-file "$LUMINE_DEPLOY_ENV" -f client/compose.linux.yaml \
+  run --rm --no-deps --entrypoint python client scripts/qmp_cost_probe.py
+```
+
+它分别测PPM截图/读取/复制、共享锁/命令往返、空动作批、零位移鼠标事件，以及假传输下的本地输入账本写入。命令确认不等于游戏输入到显示延迟；使用原单client锁，不保存图像、不更改指针设置。HTTP时间、缓存帧龄和动作调度开销含义不同，见[计时口径审计](../../deploy/qemu/ACCEPTANCE.md#throughput-run)。
+
+
 ## 原生 Windows 安装
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
