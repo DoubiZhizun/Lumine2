@@ -158,7 +158,7 @@ SASH 将上下文分成两个时间尺度：**情节历史**保存跨越数分�
 
 默认保留最多 **15 个推理片段**与 **120 帧近期历史**（5 Hz 下为 24 秒）。完整更新规则、纯动作模式与内核实现见[架构与实现](docs/ARCHITECTURE.zh-CN.md)。
 
-服务端不会构造包含整个模型的 CPU 权重字典，而是按有界行块读取 checkpoint。大型矩阵会提前读取下一块并直接写入最终设备缓冲区；FP8 权重通过两遍全局 scale 扫描进行量化，因此有界加载与整张量量化结果保持一致。
+服务端默认使用 InstantTensor 0.2.3 的无缓冲 `Backend.AIO` 直接 I/O。张量按文件顺序从可复用的 GPU 环形缓冲区中消费，并在下一个视图产生前完成量化与布局组装；不会暂存完整 BF16 模型的 CPU 或 GPU 副本。`WEIGHT_LOAD_BACKEND=streaming` 保留原有 mmap 有界读取器，便于对照和显式回退。
 
 <a id="using-the-server"></a>
 <a id="command-line-flags-python--m-sashserver"></a>
@@ -189,6 +189,7 @@ server/
 │   ├── server.py        HTTP 接口与会话管理
 │   ├── engine.py        推理引擎与模型执行
 │   ├── checkpoint_reader.py  有界 safetensors 索引与预取
+│   ├── instant_checkpoint.py InstantTensor AIO/O_DIRECT 无缓冲适配器
 │   ├── config.py        配置与默认值
 │   ├── check_install.py 依赖、内核与预热检查
 │   ├── assets/          提示词与 MTP 草稿词表

@@ -182,7 +182,7 @@ docker run --rm --gpus all -p 8000:8000 \
   lumine2-server:5090
 ```
 
-The Dockerfile targets SM120 only. See [Docker installation](server/docs/INSTALL.md#docker) for prerequisites and port-mapping options.
+The Dockerfile targets SM120 only. Its default `WEIGHT_LOAD_BACKEND=instanttensor` path uses InstantTensor 0.2.3 with unbuffered Linux AIO/O_DIRECT loading, keeping model shards out of the page cache; set `WEIGHT_LOAD_BACKEND=streaming` only for an explicit rollback. See [Docker installation](server/docs/INSTALL.md#docker) for prerequisites and port-mapping options.
 
 On Windows, install Client in `client/`, open your game, and point `MODEL_API_URL` to the server’s address and port:
 

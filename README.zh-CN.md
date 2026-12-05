@@ -182,7 +182,7 @@ docker run --rm --gpus all -p 8000:8000 \
   lumine2-server:5090
 ```
 
-Dockerfile 仅面向 SM120。前置条件和对外端口映射见[Docker 安装说明](server/docs/INSTALL.zh-CN.md#docker)。
+Dockerfile 仅面向 SM120。默认 `WEIGHT_LOAD_BACKEND=instanttensor` 使用 InstantTensor 0.2.3 的 Linux AIO/O_DIRECT 无缓冲读取，避免模型 shard 进入页缓存；只有明确回退时才设置 `WEIGHT_LOAD_BACKEND=streaming`。前置条件和端口映射见[Docker 安装说明](server/docs/INSTALL.zh-CN.md#docker)。
 
 在 Windows 端完成 `client/` 安装并打开游戏后，将 `MODEL_API_URL` 指向远端服务器地址与端口：
 

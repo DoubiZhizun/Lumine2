@@ -56,7 +56,13 @@ docker run -d --name lumine2-server --gpus all \
 
 The application listens on port `8000` inside the container. To use another host port, keep the container port unchanged and change only the left side, for example `-p 18000:8000`; the health check still uses the internal port. Startup includes checkpoint loading and kernel warmup, so allow several minutes before treating the first health check as a failure.
 
-Server streams checkpoint tensors in bounded row blocks instead of constructing a complete CPU weight dictionary. Tensors are indexed lazily, large matrices are prefetched one block ahead, and FP8 weights use a two-pass global-scale scan before writing final device tensors. A large but reclaimable `file` component in the container cgroup can remain visible after loading because reading the 18 GB checkpoint populates page cache; use process `RssAnon` when diagnosing anonymous host-memory growth.
+The image pins `instanttensor==0.2.3` and includes `libaio1`. The default `WEIGHT_LOAD_BACKEND=instanttensor` opens every shard through InstantTensor's unbuffered `Backend.AIO` (`O_DIRECT`) path. Tensors are consumed in file order from a reusable GPU ring; the source view is quantized or copied into independent final storage before the next tensor is requested. This avoids the Linux page cache that normal buffered reads or mmap produce.
+
+InstantTensor logs the actual backend, library version, device buffer, chunk size and I/O depth. It is invoked with only `Backend.AIO`; an unavailable backend or read failure raises an error and does not silently choose buffered I/O or mmap. The legacy bounded mmap reader remains available with `WEIGHT_LOAD_BACKEND=streaming`.
+
+Default budgets are `INSTANTTENSOR_BUFFER_MIB=512`, `INSTANTTENSOR_CHUNK_MIB=32`, `INSTANTTENSOR_IO_DEPTH=4` and `INSTANTTENSOR_MAX_FREE_MEM_USAGE=0.35`. Pinned host staging is approximately chunk size times I/O depth (128 MiB by default). The GPU ring is enlarged if one source tensor is larger than the requested buffer; the Lumine2 checkpoint's largest source tensors are the 1,940 MiB embedding and LM head, so at least one such tensor must fit in the ring. The practical peak also includes the final FP8 tensor being assembled and the conversion temporaries for that tensor. `INSTANTTENSOR_CACHE_BUFFER=0` prevents pinned staging buffers from surviving the load.
+
+On the target Windows/WSL2 host, distinguish process `RssAnon` and GPU memory from WSL file cache after the same cold/warm sequence. AIO removes new checkpoint page-cache growth; it does not eliminate page cache created by unrelated processes or by an earlier mmap load in the same WSL VM.
 
 The server API has no authentication. Publish it only on a trusted network or bind the host port to loopback/local firewall rules.
 
@@ -72,6 +78,7 @@ The server API has no authentication. Publish it only on a trusted network or bi
 | Python | 3.13 |
 | CUDA Toolkit | 13.0 / 13.3, including `nvcc` |
 | Build tools | C++ compiler and Python headers |
+| Direct I/O | `libaio.so.1` (installed automatically on Ubuntu; required by InstantTensor `Backend.AIO`) |
 | GPU | NVIDIA RTX 5090 (Blackwell SM120) / H100 (Hopper SM90); only these two have been adapted and tested, other GPUs are not guaranteed |
 | VRAM | At least 16 GB recommended for the default 128K context; prefer 24 GB |
 

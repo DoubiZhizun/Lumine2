@@ -158,7 +158,7 @@ SASH maintains two timescales of context: **episodic history** holds observation
 
 Defaults retain up to **15 reasoning episodes** and **120 recent frames** (24 seconds at 5 Hz). See [architecture and implementation](docs/ARCHITECTURE.md) for complete update rules, action-only mode and kernels.
 
-Checkpoint weights are loaded through bounded row blocks instead of a complete CPU tensor dictionary. Large matrices are prefetched one block ahead and transferred directly into their final device buffers; FP8 weights use a two-pass global-scale scan so bounded loading preserves the full-tensor quantization result.
+Checkpoint weights default to InstantTensor 0.2.3 with its unbuffered `Backend.AIO` direct-I/O path. Tensors are consumed in file order from a reusable GPU ring while each source tensor is quantized and assembled before the next view is yielded; no complete BF16 model is staged in host or device memory. `WEIGHT_LOAD_BACKEND=streaming` retains the mmap-backed bounded reader as an explicit comparison or rollback path.
 
 <a id="using-the-server"></a>
 <a id="command-line-flags-python--m-sashserver"></a>
@@ -189,6 +189,7 @@ server/
 │   ├── server.py        HTTP endpoints and sessions
 │   ├── engine.py        Inference engine and model execution
 │   ├── checkpoint_reader.py  Bounded safetensors indexing and prefetch
+│   ├── instant_checkpoint.py Unbuffered InstantTensor AIO/O_DIRECT adapter
 │   ├── config.py        Settings and defaults
 │   ├── check_install.py Dependency, kernel and warmup checks
 │   ├── assets/          Prompts and MTP draft vocabularies

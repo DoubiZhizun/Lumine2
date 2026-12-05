@@ -78,9 +78,11 @@ as_root() {
 }
 if ((AUTO_UBUNTU)); then
     as_root apt-get update
-    as_root apt-get install -y build-essential curl ca-certificates git pkg-config
+    as_root apt-get install -y build-essential curl ca-certificates git libaio1 pkg-config
 else
     for tool in c++ curl git; do command -v "$tool" >/dev/null || fail "Install $tool with your distribution's package manager first."; done
+    ldconfig -p 2>/dev/null | grep -q 'libaio\.so\.1' \
+        || fail 'Install libaio (libaio.so.1); InstantTensor Backend.AIO requires it.'
 fi
 
 # 2/4 · 准备 CUDA Toolkit / Prepare CUDA Toolkit

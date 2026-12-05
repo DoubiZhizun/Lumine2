@@ -56,7 +56,13 @@ docker run -d --name lumine2-server --gpus all \
 
 应用在容器内固定监听 `8000`。如需修改宿主机端口，保持容器端口不变，只修改映射左侧，例如 `-p 18000:8000`；健康检查仍访问容器内部端口。启动过程包含模型加载和内核预热，首次检查前应留出数分钟。
 
-服务端按有界行块流式读取 checkpoint，不会构造完整 CPU 权重字典。大型矩阵会提前读取下一块，FP8 权重通过两遍全局 scale 扫描后直接写入最终设备张量。读取约 18 GB 模型会产生可回收的文件页缓存，因此 cgroup 中可能出现较大的 `file` 计数；排查匿名宿主内存增长时应查看进程的 `RssAnon`。
+镜像固定 `instanttensor==0.2.3` 并安装 `libaio1`。默认 `WEIGHT_LOAD_BACKEND=instanttensor` 通过 InstantTensor 的无缓冲 `Backend.AIO`（`O_DIRECT`）路径读取全部 shard。张量按文件顺序从可复用的 GPU 环形缓冲区消费；在请求下一个张量前，当前零拷贝视图必须完成量化或独立复制。因此不会产生普通缓冲读取和 mmap 路径带来的模型文件页缓存。
+
+InstantTensor 会输出实际后端、库版本、设备缓冲区、读取块大小和 I/O 深度。代码只请求 `Backend.AIO`；后端不可用或读取失败会直接报错，不会静默回退到缓冲 I/O 或 mmap。仍可通过 `WEIGHT_LOAD_BACKEND=streaming` 显式使用原有有界 mmap 读取器。
+
+默认预算为 `INSTANTTENSOR_BUFFER_MIB=512`、`INSTANTTENSOR_CHUNK_MIB=32`、`INSTANTTENSOR_IO_DEPTH=4`、`INSTANTTENSOR_MAX_FREE_MEM_USAGE=0.35`。pinned 主机中转缓冲区约为读取块大小乘 I/O 深度（默认约 128 MiB）。如果单个源张量更大，GPU 环形缓冲区会自动扩大；Lumine2 checkpoint 最大的源张量是 1,940 MiB 的 embedding 和 LM head，因此环形缓冲区至少需要容纳其中一个。实际峰值还要包含正在组装的最终 FP8 张量和该张量的转换临时空间。`INSTANTTENSOR_CACHE_BUFFER=0` 禁止 pinned 缓冲区在加载结束后继续保留。
+
+在目标 Windows/WSL2 主机上，应按相同的冷缓存、热缓存条件分别比较进程 `RssAnon`、GPU 显存和 WSL 文件缓存。AIO 可以避免新加载产生 checkpoint 页缓存，但不会清除其他进程或同一 WSL VM 中先前 mmap 加载遗留的缓存。
 
 Server API 不带鉴权。请只在可信网络发布端口，或通过回环绑定、防火墙和 SSH 隧道限制访问。
 
@@ -72,6 +78,7 @@ Server API 不带鉴权。请只在可信网络发布端口，或通过回环绑
 | Python | 3.13 |
 | CUDA Toolkit | 13.0 / 13.3，含 `nvcc` |
 | 编译工具 | C++ 编译器、Python 头文件 |
+| 直接 I/O | `libaio.so.1`（Ubuntu 自动安装；InstantTensor `Backend.AIO` 必需） |
 | GPU | NVIDIA RTX 5090（Blackwell SM120）/ H100（Hopper SM90）；目前仅在这两款显卡上完成适配与测试，其他型号不保证可用 |
 | 显存 | 默认 128K 上下文建议至少 16 GB，优先 24 GB |
 

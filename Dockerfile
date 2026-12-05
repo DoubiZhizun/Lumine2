@@ -46,6 +46,7 @@ RUN if [ -n "${BUILD_PROXY}" ]; then \
         ca-certificates \
         curl \
         git \
+        libaio1 \
         pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
@@ -127,6 +128,7 @@ RUN if [ -n "${BUILD_PROXY}" ]; then \
         build-essential \
         ca-certificates \
         libgomp1 \
+        libaio1 \
         libnuma1 \
         libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
@@ -144,6 +146,8 @@ ENV PATH=/opt/venv/bin:${PATH} \
     CUDAARCHS=120 \
     CUTE_DSL_ARCH=sm_120a \
     ATTENTION_BACKEND=fa2 \
+    WEIGHT_LOAD_BACKEND=instanttensor \
+    INSTANTTENSOR_CACHE_BUFFER=0 \
     TP_SIZE=1 \
     MODEL_PATH=/models/Lumine2 \
     XDG_CACHE_HOME=/app/.install-cache/xdg \
