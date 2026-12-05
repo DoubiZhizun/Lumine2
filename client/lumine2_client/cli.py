@@ -45,7 +45,16 @@ def parse_args(argv=None):
                         help=f"JSON config file (default: {CONFIG_PATH.name} in the client directory)")
     parser.add_argument("--planner-config", type=Path, help="Opt in to the DeepSeek decision assistant using this public JSON configuration")
     parser.add_argument("--planner-scope", help="Stable game/account/save identifier; required with --planner-config")
+    parser.add_argument("--model-api-url", metavar="URL",
+                        help="Use a compatible model service for this run; overrides MODEL_API_URL and MODEL_BASE_URL")
     args = parser.parse_args(argv)
+    if args.model_api_url is not None:
+        from lumine2_client.model.client import normalize_endpoint
+
+        try:
+            args.model_api_url = normalize_endpoint(args.model_api_url)
+        except ValueError as exc:
+            parser.error(f"--model-api-url: {exc}")
     if args.process_name is not None:
         args.process_name = args.process_name.strip()
         if not args.process_name:
@@ -165,7 +174,7 @@ def run_evaluation(run_loop, argv=None):
     try:
         with RuntimeLog(recorder_root) as runtime:
             args.runtime_log = runtime
-            with StopController() as stop, make_model_client() as client, ExitStack() as services:
+            with StopController() as stop, make_model_client(endpoint=args.model_api_url) as client, ExitStack() as services:
                 client.force_action_only = planner_config is not None and planner_config.actor_mode=='instant'
                 client.allow_self_thinking = not (planner_config is not None and planner_config.actor_mode=='external')
                 client.require_external_thought = planner_config is not None and planner_config.actor_instruction_mode=='thought_prefix'
