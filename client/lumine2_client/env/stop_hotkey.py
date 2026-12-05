@@ -2,6 +2,8 @@
 
 import ctypes
 import queue
+import signal
+import sys
 import threading
 
 
@@ -12,6 +14,12 @@ class StopController:
         self.thread = None
 
     def __enter__(self):
+        self.old_signals = {}
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                self.old_signals[signum] = signal.signal(signum, lambda *_: self.event.set())
+        if sys.platform != "win32":
+            return self
         get_key_state = ctypes.windll.user32.GetAsyncKeyState
 
         def watch():
@@ -56,6 +64,8 @@ class StopController:
             return value
 
     def __exit__(self, *_):
+        for signum, handler in self.old_signals.items():
+            signal.signal(signum, handler)
         self.closed.set()
         if self.thread:
             self.thread.join(timeout=1)

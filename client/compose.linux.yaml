@@ -1,0 +1,40 @@
+name: lumine-client
+services:
+  client:
+    image: lumine2-client:phase1
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        UBUNTU_IMAGE: ${LUMINE_UBUNTU_IMAGE:-ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a}
+        BUILD_PROXY: ${LUMINE_BUILD_PROXY:-}
+    container_name: lumine-client
+    labels:
+      codex.ops.exclude: "true"
+    restart: "no"
+    user: "10001:10001"
+    group_add: ["${LUMINE_IO_GID:-1000}"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: "2.0"
+    pids_limit: 128
+    env_file: ["${LUMINE_CLIENT_ENV:?Set LUMINE_CLIENT_ENV to a private model env file}"]
+    # Use the LAN resolver that knows *.lan, never a public DNS for LAN names.
+    dns: ["${LUMINE_DNS:?Set LUMINE_DNS to your LAN resolver}"]
+    environment:
+      LUMINE_LOG_ROOT: /logs
+      QEMU_QMP_SOCKET: /control/qmp.sock
+      QEMU_FRAME_DIR: /frames
+      QEMU_GUEST_FRAME_DIR: /frames
+    volumes:
+      - ${WINDOWS_VM_RUNTIME:?Set WINDOWS_VM_RUNTIME}/control:/control
+      - ${WINDOWS_VM_RUNTIME}/frames:/frames
+      - ${LUMINE_LOG_DIR:?Set LUMINE_LOG_DIR}:/logs
+    stop_grace_period: 30s
+    logging:
+      driver: local
+      options: {max-size: 5m, max-file: "2"}

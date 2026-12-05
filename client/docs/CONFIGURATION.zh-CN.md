@@ -3,6 +3,30 @@
 <p align="center"><a href="CONFIGURATION.md">English</a> · <strong>简体中文</strong></p>
 <p align="center"><a href="../README.zh-CN.md">客户端首页</a> · <a href="INSTALL.zh-CN.md">安装指南</a></p>
 
+<a id="linux-qemu"></a>
+
+## Linux / QEMU 配置
+
+API、提示词、5 FPS 观察、30 Hz 动作、六片协议、BGR 帧和 1280×720 JPEG 预处理均沿用 fork。`MODEL_API_URL` 填完整 `/v1/chat/completions`；服务须暴露原 `/health` 配置结构与 `/reset`，仅有通用 OpenAI 接口还不够。必须从实际容器解析和连接 LAN 主机；`client/scripts/client.sh probe` 不推理、不 reset。`LUMINE_DNS` 填 LAN DNS，公网 DNS 不提供私有 `.lan` 记录。
+
+| 参数 / 环境变量 | 含义 |
+|---|---|
+| `--backend windows\|qmp` / `LUMINE_BACKEND` | Windows 默认原生后端，Linux 默认 QMP |
+| `--qmp-socket` / `QEMU_QMP_SOCKET` | 可信 Unix QMP socket，默认 `/control/qmp.sock` |
+| `--frame-dir` / `QEMU_FRAME_DIR` | client 内帧共享目录，默认 `/frames` |
+| `--guest-frame-dir` / `QEMU_GUEST_FRAME_DIR` | QEMU 容器内同一帧目录，默认 `/frames`，不是 Windows 客体路径 |
+| `--target-ready` | QMP 评测前必需的人工画面/焦点确认，不会检测客体后续失焦 |
+| `--probe` | 只读检查模型/DNS 与虚拟屏截图，不 reset、不输入 |
+| `--release-inputs` | 旧单 client 停止后释放记录为仍按住的按键与按钮 |
+| `--record-frames` | QMP 日志图像显式开关，默认连嵌套推理历史中的帧也不保存 |
+| `--execution-data-path /logs/name.jsonl` | 只读容器内可写的私有日志挂载；Compose 用 `LUMINE_LOG_ROOT` 默认写此处 |
+
+`--process-name` 与 game 进程配置仅用于 Windows 原生后端焦点，QMP 不查找或聚焦客体进程。人工操作、全屏切换、登录或 UAC 窗口前停止 client。VM 暂停、截图缺失/过期、尺寸错误或采集错误会拒绝自动动作；人工确认仍是必要前提。相对鼠标与滚轮**格数**保持原动作协议，QMP 滚轮按钮成对按下/释放，不新增第二套动作调度。
+
+原始 QMP 拥有完整 VM 控制能力，仅挂给可信 client，不对 TCP 暴露 QMP/QGA。建议锁不约束其他工具，SIGKILL、QMP 断连或宿主故障仍需人工释放与恢复。QMP/noVNC 只显示虚拟显卡，本阶段不宣称直通独显取图或原神兼容性通过。
+
+## 原生 Windows 配置参考
+
 [A. 连接](#connection) · [B. 游戏配置](#games) · [C. 命令行](#command-line) · [D. 运行模式](#modes) · [E. 提示词](#prompts)
 
 <a id="connection"></a>

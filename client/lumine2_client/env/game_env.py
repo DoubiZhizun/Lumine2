@@ -17,7 +17,7 @@ import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
 
-from lumine2_client.env import windows_input as inputs
+
 
 
 MOUSE_BUTTON_MAPPING = {"LMB": "left", "MMB": "middle", "RMB": "right"}
@@ -102,6 +102,9 @@ class GeneralGameEnv(gym.Env):
         super().__init__()
         if obs_fps <= 0 or action_fps < obs_fps:
             raise ValueError("Expected action_fps >= obs_fps > 0")
+        if not hasattr(self, "inputs"):
+            from lumine2_client.env import windows_input
+            self.inputs = windows_input
         self.obs_fps = obs_fps
         self.action_fps = action_fps
         self.action_duration = 1 / action_fps
@@ -403,9 +406,9 @@ class GeneralGameEnv(gym.Env):
 
     def _set_key(self, key, pressed):
         if key in MOUSE_BUTTON_MAPPING:
-            result = inputs.set_mouse_button(MOUSE_BUTTON_MAPPING[key], pressed)
+            result = self.inputs.set_mouse_button(MOUSE_BUTTON_MAPPING[key], pressed)
         else:
-            result = inputs.set_key(key.lower(), pressed)
+            result = self.inputs.set_key(key.lower(), pressed)
         if result is False or result is None:
             raise RuntimeError(f"Input {'press' if pressed else 'release'} failed for {key!r}")
         return result
@@ -439,12 +442,12 @@ class GeneralGameEnv(gym.Env):
         x, y, wheel = mouse
         self._check_realtime_input()
         if x or y:
-            result = inputs.move_mouse(x, y)
+            result = self.inputs.move_mouse(x, y)
             if result is False or result is None:
                 raise RuntimeError("Input mouse movement failed")
         if wheel:
             self._check_realtime_input()
-            result = inputs.scroll(clicks=int(wheel))
+            result = self.inputs.scroll(clicks=int(wheel))
             if result is False or result is None:
                 raise RuntimeError("Input mouse wheel failed")
         # Each slice gets its own duration. Scheduler lateness must not abort

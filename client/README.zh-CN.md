@@ -5,7 +5,28 @@
 
 捕获当前游戏画面，向模型服务发送请求，再执行返回的键鼠动作。游戏持续运行，推理与动作执行并行，客户端记录每一步的结果与时间。
 
-**运行环境：** Windows · Python 3.10+ · 已启动的游戏 · 可访问的模型服务。
+**运行环境：** 原生 Windows / Linux QEMU 控制端 · Python 3.10+（Ubuntu 容器 3.12）· 已启动的目标 · 可访问的模型服务。
+
+## Linux / QEMU 容器
+
+除下方原生 Windows 流程外，支持 Ubuntu 24.04 / Python 3.12，无需 client GPU 或本地模型。先按 [Linux 安装](docs/INSTALL.zh-CN.md#linux-qemu)准备私有路径和权限，再从仓库根目录运行：
+
+```bash
+export LUMINE_DEPLOY_ENV=/absolute/private/client-deploy.env
+client/scripts/client.sh build
+client/scripts/client.sh probe
+# 先在控制台确认目标虚拟显示窗口位于前台。
+client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn \
+  --execution-data-path /logs/run-001.jsonl
+client/scripts/client.sh stop
+client/scripts/client.sh remove
+```
+
+`probe` 从容器内检查 DNS、`/health`、chat 路由与 1920×1080 虚拟屏截图，不 reset、不推理、不输入。正式 start 按原协议 `/reset` 新评测会话；应使用空闲的独立模型会话。QMP **只支持手工焦点确认**：`--target-ready` 表示操作者已检查画面，不能自动检测后续焦点变化。人工操作前停止 client；`--process-name` 仅供 Windows 后端使用，QMP 不使用 game config 中的进程名来获取焦点。
+
+正常退出、异常和 SIGINT/TERM 均释放受控按键/按钮。`control/` 中的私有原子状态文件仅记录 client 当前按住的输入，重连时只清理这些输入，避免无关快捷键的 key-up 副作用。SIGKILL 或 QMP 断连不能保证 key-up：停止旧进程后运行 `client/scripts/client.sh release`，检查控制台再重连。单 client 建议锁防止两个配合的 client 同时输入，不仲裁 noVNC 或其他 QMP 使用者。构建、停止或删除 client 均不管理 Windows 容器。QMP 临时帧退出时清理，评测日志默认不保存图像；只有显式 `--record-frames` 才保存。本阶段不交付独显采集后端。见 [QEMU 部署](../deploy/qemu/README.zh-CN.md)与[游戏复制](../deploy/qemu/GAME-TRANSFER.zh-CN.md)。
+
+## 原生 Windows 流程
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>

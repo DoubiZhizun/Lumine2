@@ -18,6 +18,12 @@
 <a id="overview"></a>
 <a id="highlights"></a>
 
+## Linux / QEMU client (phase 1)
+
+The client also runs in a separate **Ubuntu 24.04 CPU-only container**, controlling an existing Windows 11 QEMU VM. The native Windows backend remains available. Build from `client/`, using its own Dockerfile and ignore file; the root Dockerfile and server optimizations remain dedicated to the SM120 server.
+
+Start with [Linux installation](client/docs/INSTALL.md#linux-qemu), [QEMU deployment](deploy/qemu/README.md), and the [acceptance record](deploy/qemu/ACCEPTANCE.md). Phase 1 covers virtual-display desktop capture and QMP input. **QMP/noVNC does not capture a passed-through GPU. Genshin, anti-cheat, GPU game capture, and model gameplay are not validated by desktop tests.** The model endpoint is supplied privately; no server redeployment is required.
+
 ## Overview
 
 - **First Agent to Complete Full AAA Main Storylines:** Completes the entire main storylines of *Cyberpunk 2077* (**23.7 h**, faster than the average human player) and *Marvel’s Spider-Man 2* (**~23 h**) autonomously from start to finish. Starting from a fresh account, it completes the Mondstadt storyline of *Genshin Impact* in **14.3 h** (Adventure Rank 19) and levels a new *World of Warcraft* character to **Level 31 in 21 h**.
@@ -37,7 +43,7 @@
     </td>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Client</h3>
-      <p align="center">Screen capture &amp; OS-level input<br>Editable game prompts<br><sub>Windows · Python 3.10+</sub></p>
+      <p align="center">Screen capture &amp; OS-level input<br>Editable game prompts<br><sub>Windows / Linux QEMU · Python 3.10+</sub></p>
       <p align="center"><a href="client/README.md">Overview</a> · <a href="client/docs/INSTALL.md">Installation</a> · <a href="client/docs/CONFIGURATION.md">Configuration</a></p>
     </td>
   </tr>
@@ -46,7 +52,7 @@
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
 | **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2) | 3.13 | NVIDIA **RTX 5090** or **H100** (currently the only GPUs adapted and tested; other GPUs are not guaranteed to work); CUDA **13.0 / 13.3**; ≥16 GB VRAM (24 GB+ recommended). |
-| **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
+| **Client** (`client/`) | Windows 10 / 11; Ubuntu QEMU controller | 3.10+ (container: 3.12) | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):
 

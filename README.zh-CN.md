@@ -18,6 +18,12 @@
 <a id="overview"></a>
 <a id="highlights"></a>
 
+## Linux / QEMU client（第一阶段）
+
+client 现在支持独立的 **Ubuntu 24.04 CPU 容器**，通过 QMP 控制已有 Windows 11 虚拟机；保留原生 Windows 后端。client 使用 `client/` 独立 Dockerfile、构建上下文与忽略规则，根 Dockerfile 和现有 server 优化保持原用途。
+
+见 [Linux 安装](client/docs/INSTALL.zh-CN.md#linux-qemu)、[QEMU 部署](deploy/qemu/README.zh-CN.md)和[实际验收记录](deploy/qemu/ACCEPTANCE.md)。第一阶段覆盖虚拟显示桌面截图与 QMP 键鼠。**QMP/noVNC 不会采集直通 GPU 画面；Windows 桌面验收不代表原神、反作弊、独显游戏取图或模型游戏闭环通过。** 模型地址由私有配置提供，不需要重新部署 server。
+
 ## 总览
 
 - **首个完整通关现代 3A 游戏主线的智能体：** 全程自主通关《赛博朋克 2077》完整主线（**23.7 小时**，快于人类玩家平均通关时长）及《漫威蜘蛛侠 2》完整主线（**约 23 小时**）。《原神》从零号新档出发 **14.3 小时**完成蒙德完整主线（冒险等阶 19）；《魔兽世界》新号 **21 小时**练至 31 级。
@@ -37,7 +43,7 @@
     </td>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Client</h3>
-      <p align="center">画面捕获与系统级键鼠执行<br>可编辑游戏提示词<br><sub>Windows · Python 3.10+</sub></p>
+      <p align="center">画面捕获与系统级键鼠执行<br>可编辑游戏提示词<br><sub>Windows / Linux QEMU · Python 3.10+</sub></p>
       <p align="center"><a href="client/README.zh-CN.md">了解组件</a> · <a href="client/docs/INSTALL.zh-CN.md">安装指南</a> · <a href="client/docs/CONFIGURATION.zh-CN.md">配置附录</a></p>
     </td>
   </tr>
@@ -46,7 +52,7 @@
 | 组件 | 操作系统 | Python | 硬件与运行环境 |
 |---|---|---|---|
 | **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04 或 WSL2） | 3.13 | NVIDIA **RTX 5090** 或 **H100**（目前仅在这两款显卡上完成适配与测试，其他型号不保证可用）；CUDA **13.0 / 13.3**；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
-| **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本地 WSL2 或远端 Linux 服务器）。 |
+| **客户端**（`client/`） | Windows 10 / 11；Ubuntu QEMU 控制端 | 3.10+（容器 3.12）| 已运行的 PC 游戏 + 可访问的推理服务（本地 WSL2 或远端 Linux 服务器）。 |
 
 **实时推理速度与显存占用**（每 200 ms 输入一帧新画面，常规动作需在 **200 ms** 内返回）：
 

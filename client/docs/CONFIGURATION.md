@@ -3,6 +3,30 @@
 <p align="center"><strong>English</strong> · <a href="CONFIGURATION.zh-CN.md">简体中文</a></p>
 <p align="center"><a href="../README.md">Client</a> · <a href="INSTALL.md">Installation</a></p>
 
+<a id="linux-qemu"></a>
+
+## Linux / QEMU configuration
+
+The model API, prompts, 5 FPS observations, 30 Hz actions, six slices, BGR frames and 1280×720 JPEG preprocessing retain the existing fork protocol. `MODEL_API_URL` is the full `/v1/chat/completions` path. The service must expose the existing `/health` configuration schema and `/reset`; a generic OpenAI API alone is insufficient. The container must resolve/reach the actual LAN host: `client/scripts/client.sh probe` checks this without inference/reset. Configure `LUMINE_DNS` with the LAN resolver; public DNS cannot supply private `.lan` records.
+
+| Option / environment | Meaning |
+|---|---|
+| `--backend windows\|qmp` / `LUMINE_BACKEND` | Defaults to native Windows on Windows, QMP on Linux |
+| `--qmp-socket` / `QEMU_QMP_SOCKET` | Trusted Unix QMP socket, default `/control/qmp.sock` |
+| `--frame-dir` / `QEMU_FRAME_DIR` | Client view of the dedicated frame directory, default `/frames` |
+| `--guest-frame-dir` / `QEMU_GUEST_FRAME_DIR` | QEMU container view of the same directory, default `/frames`; this is not a Windows guest path |
+| `--target-ready` | Required manual visual confirmation before QMP evaluation; cannot detect guest focus loss |
+| `--probe` | Read-only remote model/DNS and virtual capture checks, no reset/input |
+| `--release-inputs` | Release recorded held keys/buttons after the old sole client has stopped |
+| `--record-frames` | Opt in to image records for QMP; default omits frames even in nested reasoning history |
+| `--execution-data-path /logs/name.jsonl` | Writable private log mount; Compose defaults logs here via `LUMINE_LOG_ROOT` |
+
+`--process-name` and game process settings focus only the native Windows backend. QMP neither looks up nor focuses a guest process. Stop before manual interaction, fullscreen changes, login or UAC dialogs. Paused VM, missing/stale screenshots, wrong dimensions and capture errors refuse automatic actions; explicit manual readiness remains necessary. Relative mouse movement and wheel **clicks** retain the action protocol; QMP wheel buttons produce paired down/up events. No second action scheduler or protocol conversion is added.
+
+Raw QMP can fully control the VM; mount it only for this trusted client. Do not publish QMP/QGA on TCP. Advisory client locking does not enforce control ownership against unrelated tools. SIGKILL, loss of QMP or host failure require manual release/recovery. QMP/noVNC shows virtual graphics only; phase 1 does not claim passed-through GPU capture or Genshin compatibility.
+
+## Native Windows configuration reference
+
 [A. Connection](#connection) · [B. Game settings](#games) · [C. Command line](#command-line) · [D. Modes](#modes) · [E. Prompts](#prompts)
 
 <a id="connection"></a>

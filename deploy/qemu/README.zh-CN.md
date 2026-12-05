@@ -1,0 +1,76 @@
+# 独立 Windows 虚拟机（第一阶段）
+
+[English](README.md) · [client 安装](../../client/docs/INSTALL.zh-CN.md#linux-qemu) · [实测验收](ACCEPTANCE.md) · [原神复制](GAME-TRANSFER.zh-CN.md)
+
+采用固定 digest 的 dockur/windows 6.06，一个手动启停容器运行 QEMU/KVM、Windows、TPM 与带认证的 noVNC；Ubuntu client 独立运行。复用已安装的 Windows 11 专业版，不自动重装或转换磁盘。不能让两个 QEMU 同时打开同一磁盘。ISO、磁盘、TPM、固件变量、MAC 与私有配置均放 Git 外。
+
+## 资源和启动准备
+
+交付的桌面验收配置是 **4 vCPU / 4 GiB guest RAM**，容器 6 GiB、不加容器 swap、512 PID、256 MiB shm；不是游戏资源验收。后续游戏候选 8 vCPU / 8 GiB 客体、约 9.5–10 GiB 容器上限，须先检查实际可用内存、swap 压力、原业务峰值和磁盘，给宿主/人工控制面保留余量。上限不等于预留，不能把全部 CPU/RAM 分给 Windows。
+
+持久契约是 **220 GiB qcow2**：`storage/data.qcow2` 连同原 `windows_secure.vars`、`windows_secure.tpm`、固件 ROM、MAC 与其他元数据一起保留。容器不存在不代表获准重装。首次切换部署前先正常关机，在私有目录备份小型身份/配置文件；qcow2 checkpoint 不包括 TPM/NVRAM。不要将旧磁盘快照与不匹配的 TPM/NVRAM 混合恢复。删除、替换、扩盘或改分区需另行核对方案。
+
+将 `runtime.env.example` 复制到私有 0600 `runtime.env`，解析绝对路径，复用原有 0600 `windows.env`（用户名/密码）。在 `storage/`、`control/` 同层新建 `frames/`；只有可信 IO 组需要对控制、帧和日志目录写入/进入权限（2770），运行父目录保持 0700。默认 IO GID 1000；其他主机须同时对齐 QEMU 组与 client 附加组。启动前检查余量、`/dev/kvm`、没有竞争 VM、镜像来源和 HAPI/SSH/Tailscale、原服务状态。
+
+```bash
+export LUMINE_VM_ENV=/absolute/private/runtime.env
+deploy/qemu/vm.sh start
+deploy/qemu/vm.sh status
+# 先停止 client、保存 Windows 工作，再请求正常关闭。
+deploy/qemu/vm.sh stop
+```
+
+`start` 遇到缺少磁盘/身份状态会拒绝，防止误安装。`stop` 先拒绝仍运行的命名 client，通过 QGA 请求正常关机并等待最多 120 秒，未退出则报错，不强制停止。因此优先 Windows 开始菜单关机，或可信 QGA 请求关机，等待容器 exited 后检查。禁止 `down -v`、强删 VM、删除 storage 或对卡住的客体反复重启。
+
+## 控制台和本机接口
+
+控制台仅监听 **127.0.0.1:8006**，使用原 guest 用户名/密码认证，默认不开放 LAN/公网。在管理电脑通过已有的 SSH 权限连接宿主：
+
+```bash
+ssh -N -L 8006:127.0.0.1:8006 <宿主用户>@<宿主地址>
+```
+
+然后在该电脑打开 `http://127.0.0.1:8006/`。密码在宿主受限 `windows.env` 本地查看，不粘贴聊天、Git 或命令参数。HAPI/Tailscale/SSH 保持独立，无须 LAN relay 或新防火墙规则。回环 13389 是 RDP 映射，本阶段没有完成 RDP 登录验收。
+
+QMP/QGA Unix socket 只位于 `control/`；前者有完整 VM 权限，后者能在客体执行高权限命令，只挂给可信本机工具/client，不开放 TCP，不挂 Docker socket。
+
+```bash
+export QEMU_QMP_SOCKET=/absolute/private/runtime/control/qmp.sock
+export QEMU_QGA_SOCKET=/absolute/private/runtime/control/qga.sock
+python3 deploy/qemu/qmp.py status
+python3 deploy/qemu/qmp.py screenshot /control/inspection.png
+python3 deploy/qemu/qga.py
+```
+
+截图命令会有意保存画面，不需要时清理该准确文件；接口重连不重启 Windows。上游入口、QEMU 和 swtpm 实际以 root 运行，不能声称降权或根只读。交付已移除全部默认 capability 后仅加 CHOWN/DAC_OVERRIDE/SETUID/SETGID，并限定挂载、资源和 no-new-privileges；无 privileged、host network、TUN/NET_ADMIN 或宿主根挂载。基础模式只透传 `/dev/kvm`；非 root client 是另一个容器。
+
+## 显示和 GPU 边界
+
+`WIDTH`/`HEIGHT` 声明 1920×1080 虚拟显示，Windows 内也须选择该模式。QMP `screendump` 与 noVNC **只采集虚拟显卡**，不会显示独立的直通 NVIDIA 输出。第一阶段未交付 guest GPU 采集桥，基础配置不启用直通；真实 GPU/游戏阶段必须先证明受控的同一输出能实时获得 1080p 游戏图像，再允许模型输入。
+
+单 GPU 主机直通与宿主推理互斥，不能在宿主驱动占用时叠加 VFIO 定义。按宿主已批准流程核对准确 PCI function、IOMMU 组和持有者，保存原绑定/服务状态，记录计划暂停，仅正常停止本次批准的消费者并绑定准确设备，保持 HAPI/SSH/Tailscale。客体关机后等待设备重枚举，恢复原驱动/override/电源状态和原服务，验证一次真实宿主 GPU 请求。既有 FLR/重枚举风险继续保留，不交付自动切换、BIOS/GRUB 修改、开机绑定或常驻管理器。
+
+## 激活
+
+客体激活不影响基础控制验收。若许可允许，可在关机后通过 QEMU `-acpitable` 受限只读挂载原 ACPI MSDM 表，尝试正常 OEM 激活。密钥不显示/导出到 Git、日志、镜像或命令参数；尝试时使用进程内 Windows 授权 API。OEM 版本与转移适用性可能不匹配专业版；失败不阻塞，不擅自降级、重装或清盘。实际是否尝试见验收记录。可选 `compose.oem.yaml` 需设置准确 `WINDOWS_OEM_TABLE` 路径，试验结束正常启动不叠加该文件。
+
+<a id="acceptance"></a>
+
+## 合成桌面验收
+
+停止其他 client 与控制台输入，使用已登录的**测试桌面**，先审阅 `GuestSmoke.cs`。程序无网络、只记录合成输入。验收器拒绝覆盖已有测试源文件，在 Windows 用现有 .NET 编译，一次性从当前交互桌面打开；`finally` 关闭准确测试进程、删除准确产物，不创建计划任务或执行策略覆盖，窗口十分钟后自动退出。验收后 guest 保持 1080p。
+
+```bash
+python3 deploy/qemu/acceptance.py \
+  --runtime /absolute/private/windows-vm \
+  --deploy-env /absolute/private/client-deploy.env \
+  --synthetic-desktop-confirmed
+```
+
+核对真实 client 容器 DNS、模型健康/路由、1080p BGR 颜色与时效、720p 预处理、六片执行、Windows 实收按键/按钮/相对鼠标/滚轮、异常释放、真实 Docker SIGTERM、释放后的 guest 按键状态，以及 VM 容器身份/guest 启动时间不变。结果保存到私有 `evidence/phase1-acceptance.json`。不发送模型 `/reset` 或 chat 请求。宿主进程被强杀/失联时仍可能需人工清理准确测试进程和已知文件；不要在有未保存工作的桌面运行。见[验收边界](ACCEPTANCE.md)。
+
+## 恢复与回退
+
+正常停止/重建 client 不触碰 Windows。client 强杀后先停旧输入者，运行 `client/scripts/client.sh release`，检查控制台再重连。部署回退先停 client、正常关 Windows，选择原已审阅的 Compose，复用整套 guest 数据；不要将旧身份备份直接覆盖到磁盘已变化的客体。脚本不删除持久数据。
+
+client 被强杀时可能遗留最后一张私有 `lumine-<UUID>.ppm` 临时帧；停止旧输入者后核对并删除该准确文件，不删除共享目录或客体数据。合成验收器只清理本轮新建的 UUID 测试帧。

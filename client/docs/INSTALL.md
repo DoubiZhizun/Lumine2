@@ -3,6 +3,40 @@
 <p align="center"><strong>English</strong> · <a href="INSTALL.zh-CN.md">简体中文</a></p>
 <p align="center"><a href="../../README.md#quick-start">Quick start</a> · <a href="../README.md">Client</a> · <a href="CONFIGURATION.md">Configuration</a> · <a href="../../server/docs/INSTALL.md">Server installation</a></p>
 
+<a id="linux-qemu"></a>
+
+## Linux / QEMU installation
+
+Use a separate Windows VM and a separate client container; do not rebuild the root server image. The shipped QEMU definition reuses an already installed secure-boot/TPM guest. See [VM preparation and resource checks](../../deploy/qemu/README.md) before starting it. Set its virtual display to **1920×1080** in Windows Settings → System → Display; noVNC must show that display. The synthetic test script can set this resolution for a desktop test.
+
+1. Copy `client/deploy.env.example` and `client/.env.example` into a private directory outside the checkout. Set permissions to 0600. Set `WINDOWS_VM_RUNTIME`, `LUMINE_CLIENT_ENV`, `LUMINE_LOG_DIR`, `LUMINE_IO_GID` and your LAN DNS in the deployment file. In the model file set `MODEL_API_URL=http://<model-host>.lan:8000/v1/chat/completions`; retain `.lan` in `NO_PROXY` and `no_proxy`. No remote service changes are made.
+2. The VM runtime must contain its existing `storage/`, private `windows.env`, and `control/`; create separate `frames/` and log directories. QEMU and client must see the same frames directory as `/frames`. Give the trusted host IO group write/execute access to `control/`, `frames/` and logs (directories 2770), and use `LUMINE_IO_GID` for that numeric group. Parent runtime stays 0700. Do not chmod the whole guest disk tree or make QMP world-accessible.
+3. From the repository root run:
+
+```bash
+export LUMINE_DEPLOY_ENV=/absolute/private/client-deploy.env
+client/scripts/client.sh build
+client/scripts/client.sh test
+client/scripts/client.sh probe
+```
+
+The base Ubuntu image is pinned by digest and Python dependencies by version in `requirements-linux.lock`. Optional `LUMINE_BUILD_PROXY` is build-only. A verified local mirror may be selected through `LUMINE_UBUNTU_IMAGE`; verify its image ID against its trusted source first. The runtime uses UID/GID 10001, a supplemental IO group, 2 CPUs / 768 MiB, no GPU, no Docker socket, no host network, a read-only root and a bounded temporary directory.
+
+4. Inspect the console, close account/password dialogs, focus the intended virtual-display test window, then start explicitly:
+
+```bash
+client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn \
+  --start-delay 5 --max-steps 10 --execution-data-path /logs/test-001.jsonl
+client/scripts/client.sh stop
+client/scripts/client.sh remove
+```
+
+A normal evaluation resets the server's existing context; the read-only probe does not. Phase 1 desktop validation should use the [synthetic acceptance runner](../../deploy/qemu/README.md#acceptance), which never sends model inference or reset. Do not use a game prompt on an account/login screen. `stop` sends SIGTERM and allows 30 seconds to release input; `remove` only removes an already stopped client. Rebuild and restart the client independently of QEMU; inspect its logs with `docker logs --tail 50 lumine-client`. If a hard kill or disconnect left input held, stop the old owner and run `client/scripts/client.sh release` before taking manual control.
+
+The QMP source is the **virtual display**, not GPU passthrough output. GPU display/capture and a real game require separate validation. Linux uses SIGINT/TERM, without the Windows global stop hotkey. See [configuration](CONFIGURATION.md#linux-qemu) and [game transfer](../../deploy/qemu/GAME-TRANSFER.md).
+
+## Native Windows installation
+
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
     <td width="20%" align="center" valign="top"><p align="center"><sub>01</sub><br><a href="#step-1"><strong>Install</strong></a><br><sub>Python</sub></p></td>
@@ -42,7 +76,7 @@ lumine2-client --help
 
 This installs `lumine2-client`. Reinstall with `python -m pip install -e .` after changing the package structure or command entry point.
 
-Screen capture uses Windows Graphics Capture (WGC) exclusively; there is no capture-backend option. Open the game manually before starting the client.
+The native Windows backend uses Windows Graphics Capture (WGC); the Linux QMP backend captures the virtual display. Open the game manually before starting the client.
 
 Source and editable installs read default configuration and prompts from the checkout, even from another working directory. A standalone wheel includes prompts; provide `config.json` in your working directory or select it with `--config`.
 
@@ -161,3 +195,5 @@ Each step writes a JSONL record, by default under `execution_data/`. Server conf
 | [02](#step-2) | Connection failure | Confirm Server is running and the address and port match; see [connection troubleshooting](CONFIGURATION.md#connection) |
 | [04](#step-4) | Game is not focused | Check `process_name` or switch to the game manually during the countdown |
 | [05](#step-5) | Run logs not found | Check the log path printed at startup; logs and server settings default to `execution_data/` |
+
+A killed client may leave its last private `lumine-<UUID>.ppm` temporary frame. After stopping the old owner, inspect and remove that exact file if needed; do not delete the shared directory or guest data. The synthetic runner cleans only new UUID frames from its own test window.

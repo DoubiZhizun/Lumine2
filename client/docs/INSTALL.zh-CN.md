@@ -3,6 +3,40 @@
 <p align="center"><a href="INSTALL.md">English</a> · <strong>简体中文</strong></p>
 <p align="center"><a href="../../README.zh-CN.md#quick-start">快速开始</a> · <a href="../README.zh-CN.md">客户端首页</a> · <a href="CONFIGURATION.zh-CN.md">配置附录</a> · <a href="../../server/docs/INSTALL.zh-CN.md">服务端安装</a></p>
 
+<a id="linux-qemu"></a>
+
+## Linux / QEMU 安装
+
+Windows 虚拟机与 client 分为两个容器，不重建根目录 server 镜像。QEMU 定义复用已有安全启动/TPM 客体；先读 [虚拟机准备与资源检查](../../deploy/qemu/README.zh-CN.md)。在 Windows 设置→系统→屏幕中设置虚拟显示为 **1920×1080**，noVNC 应能显示该桌面。合成测试脚本也可为桌面测试设置此分辨率。
+
+1. 将 `client/deploy.env.example` 和 `client/.env.example` 复制到仓库外的私有目录，权限 0600。部署文件设置 `WINDOWS_VM_RUNTIME`、`LUMINE_CLIENT_ENV`、`LUMINE_LOG_DIR`、`LUMINE_IO_GID` 与 LAN DNS；模型文件设置 `MODEL_API_URL=http://<模型主机>.lan:8000/v1/chat/completions`，`NO_PROXY`、`no_proxy` 保留 `.lan`。不改远端服务。
+2. 运行目录应保留 `storage/`、私有 `windows.env` 与 `control/`，新建独立 `frames/` 和日志目录。QEMU 与 client 将同一帧目录挂载为 `/frames`。让可信本机 IO 组对 `control/`、`frames/` 和日志目录有读写/进入权限（目录 2770），将该数字组号填入 `LUMINE_IO_GID`。运行父目录保持 0700，不全树修改磁盘权限，不将 QMP 设为全员可写。
+3. 从仓库根目录运行：
+
+```bash
+export LUMINE_DEPLOY_ENV=/absolute/private/client-deploy.env
+client/scripts/client.sh build
+client/scripts/client.sh test
+client/scripts/client.sh probe
+```
+
+Ubuntu 基础镜像固定 digest，Python 依赖版本固定在 `requirements-linux.lock`。`LUMINE_BUILD_PROXY` 仅供构建；可信本地镜像可用 `LUMINE_UBUNTU_IMAGE` 指定，先核对来源与 image ID。运行身份 10001:10001 加 IO 组，2 CPU / 768 MiB，无 GPU、Docker socket 或 host network；根只读、临时目录限额。
+
+4. 检查控制台、关闭账号/密码窗口，将目标虚拟屏测试窗口置前，再显式启动：
+
+```bash
+client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn \
+  --start-delay 5 --max-steps 10 --execution-data-path /logs/test-001.jsonl
+client/scripts/client.sh stop
+client/scripts/client.sh remove
+```
+
+正式评测会 reset 原 server 上下文，只读 probe 不会。第一阶段桌面验收使用[合成验收程序](../../deploy/qemu/README.zh-CN.md#acceptance)，不发送模型推理或 reset。不要在账号/登录画面运行游戏提示词。`stop` 发送 SIGTERM 并留 30 秒释放输入，`remove` 只移除已停止 client。client 重建与重启独立于 QEMU；日志用 `docker logs --tail 50 lumine-client`。强杀或断连后若有卡键，先停旧输入者，再执行 `client/scripts/client.sh release`，之后人工接管。
+
+QMP 来源是**虚拟显示**，不是直通独显输出。GPU 显示/采集与真实游戏仍须分别验收。Linux 使用 SIGINT/TERM，没有 Windows 全局停止热键。另见[配置](CONFIGURATION.zh-CN.md#linux-qemu)与[游戏复制](../../deploy/qemu/GAME-TRANSFER.zh-CN.md)。
+
+## 原生 Windows 安装
+
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
     <td width="20%" align="center" valign="top"><p align="center"><sub>01</sub><br><a href="#step-1"><strong>安装依赖</strong></a><br><sub>Python</sub></p></td>
@@ -42,7 +76,7 @@ lumine2-client --help
 
 安装后提供 `lumine2-client` 命令。包结构或命令行入口发生变化后，重新执行 `python -m pip install -e .`。
 
-截图仅使用 Windows Graphics Capture（WGC），不提供截图后端切换参数。先手动打开游戏，再运行评测。
+原生 Windows 后端使用 Windows Graphics Capture（WGC）；Linux QMP 后端采集虚拟显示。先手动打开游戏，再运行评测。
 
 源码与可编辑安装从 `client/` 读取默认配置和提示词，切换工作目录不会改变它们的位置。单独安装 wheel 时，提示词随包提供，配置从当前目录的 `config.json` 读取，也可用 `--config` 指定。
 
@@ -161,3 +195,5 @@ API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒�
 | [02](#step-2) | 连接失败 | 确认 Server 已启动、地址和端口一致；见[连接排查](CONFIGURATION.zh-CN.md#connection) |
 | [04](#step-4) | 游戏未获得焦点 | 核对 `process_name`，或在倒计时内手动切到游戏窗口 |
 | [05](#step-5) | 找不到运行日志 | 查看启动时打印的日志路径；日志与服务配置记录默认在 `execution_data/` |
+
+client 被强杀时可能遗留最后一张私有 `lumine-<UUID>.ppm` 临时帧；停止旧输入者后核对并删除该准确文件，不删除共享目录或客体数据。合成验收器只清理本轮新建的 UUID 测试帧。

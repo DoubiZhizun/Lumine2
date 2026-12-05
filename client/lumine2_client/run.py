@@ -80,7 +80,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
 
     inference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-inference")
     action_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-action")
-    logger = StepLogger(fout)
+    logger = StepLogger(fout, record_frames=(args.backend == "windows" or args.record_frames))
     pending = executing = queued = None
     active_record = None
     active_timing = {}

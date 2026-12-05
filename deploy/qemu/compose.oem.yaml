@@ -1,0 +1,8 @@
+# Optional read-only host MSDM table; normal guest shutdown/start is required.
+# Never copy a product key into this file, an environment variable or arguments.
+services:
+  windows:
+    environment:
+      ARGUMENTS: "-acpitable file=/run/oem/MSDM"
+    volumes:
+      - ${WINDOWS_OEM_TABLE:?Set the exact trusted host MSDM ACPI table path}:/run/oem/MSDM:ro

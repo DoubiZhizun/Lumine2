@@ -35,7 +35,8 @@ class StepLogger:
     steps or letting an unlimited backlog of screenshots accumulate.
     """
 
-    def __init__(self, fout, *, capacity=64, close_timeout=5, console_enabled=True):
+    def __init__(self, fout, *, capacity=64, close_timeout=5, console_enabled=True, record_frames=True):
+        self.record_frames = record_frames
         self.fout = fout
         self.queue = queue.Queue(maxsize=capacity)
         self.console = queue.Queue(maxsize=16)
@@ -69,6 +70,14 @@ class StepLogger:
                 except queue.Empty:
                     continue
                 row = format_record(*args)
+                if not self.record_frames:
+                    def omit_frames(value):
+                        if isinstance(value, dict):
+                            return {k: omit_frames(v) for k, v in value.items() if k != "processed_frame"}
+                        if isinstance(value, list):
+                            return [omit_frames(v) for v in value]
+                        return value
+                    row = omit_frames(row)
                 self.fout.write(json.dumps(row, ensure_ascii=False) + "\n")
                 self.fout.flush()
                 if not self.console_enabled:

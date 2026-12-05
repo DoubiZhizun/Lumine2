@@ -5,6 +5,27 @@
 
 Capture the current game screen, request the next action from the model server, and execute the returned keyboard and mouse input. The game keeps running while inference and execution overlap; each step is logged with its result and timing.
 
+## Linux / QEMU container
+
+Supported alongside the original Windows workflow below: Ubuntu 24.04 / Python 3.12, no client GPU and no local model. Follow [Linux installation](docs/INSTALL.md#linux-qemu) to prepare private paths and permissions, then from the repository root:
+
+```bash
+export LUMINE_DEPLOY_ENV=/absolute/private/client-deploy.env
+client/scripts/client.sh build
+client/scripts/client.sh probe
+# Inspect the console and focus the intended virtual-display window first.
+client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn \
+  --execution-data-path /logs/run-001.jsonl
+client/scripts/client.sh stop
+client/scripts/client.sh remove
+```
+
+`probe` checks DNS, `/health`, the POST-only chat route and 1920×1080 virtual capture without model reset, inference or input. Start performs the existing server `/reset` as part of a new evaluation session; use a dedicated idle server session. QMP has **manual focus only**: `--target-ready` confirms your visual inspection, and cannot detect later guest focus changes. Stop the client before console input. `--process-name` is available only for the Windows backend; game config process names are not used for QMP focus.
+
+Normal exit, errors and SIGINT/TERM release controlled keys/buttons. A private atomic held-input ledger in `control/` lets reconnect release only client-held inputs, without sending unrelated hotkey releases. SIGKILL or a broken QMP connection cannot guarantee key-up: stop the old process, run `client/scripts/client.sh release`, then inspect the console before reconnecting. The sole-client advisory lock prevents two cooperating clients; it does not arbitrate noVNC or other QMP users. Building/stopping/removing the client never manages the Windows container. QMP frames are temporary; QMP evaluation logs omit image frames unless `--record-frames` is explicitly enabled. No GPU capture backend is delivered in phase 1. See [QEMU](../deploy/qemu/README.md) and [game transfer](../deploy/qemu/GAME-TRANSFER.md).
+
+## Native Windows workflow
+
 **Requirements:** Windows · Python 3.10+ · An open game · A reachable model server.
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">

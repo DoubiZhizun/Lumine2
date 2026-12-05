@@ -1,0 +1,75 @@
+name: lumine-windows
+
+services:
+  windows:
+    image: dockurr/windows@sha256:2a66606bff06c3e1f1e11944e08f7f214e3b9a43bac8de4b2d23d7dfd9f0073f
+    pull_policy: never
+    container_name: lumine-windows
+    labels:
+      codex.ops.exclude: "true"
+    restart: "no"
+    # Upstream requires root for its installer and nginx preparation. Scope its
+    # writable host mounts to this experiment and use user-mode guest networking.
+    user: "0:1000"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    devices:
+      - /dev/kvm:/dev/kvm
+    env_file:
+      - ${WINDOWS_VM_RUNTIME:?WINDOWS_VM_RUNTIME is required}/windows.env
+    environment:
+      VERSION: "11"
+      EDITION: "Professional"
+      LANGUAGE: "zh-CN"
+      REGION: "zh-CN"
+      KEYBOARD: "en-US"
+      CPU_CORES: "4"
+      RAM_SIZE: "4G"
+      DISK_SIZE: "220G"
+      DISK_FMT: "qcow2"
+      DISK_IO: "threads"
+      DISK_CACHE: "writeback"
+      NETWORK: "slirp"
+      DNSMASQ_DISABLE: "Y"
+      SAMBA: "N"
+      SHORTCUT: "N"
+      DISPLAY: "web"
+      VGA: "virtio"
+      GPU: "N"
+      BOOT_MODE: "windows_secure"
+      TPM: "Y"
+      REMOVE: "N"
+      AUTOLOGIN: "Y"
+      PROTECT: "Y"
+      WIDTH: "1920"
+      HEIGHT: "1080"
+      QMP: "/control/qmp.sock"
+      QGA: "/control/qga.sock"
+      TZ: "Asia/Shanghai"
+    volumes:
+      - ${WINDOWS_VM_RUNTIME}/storage:/storage
+      - ${WINDOWS_VM_RUNTIME}/control:/control
+      - ${WINDOWS_VM_RUNTIME}/frames:/frames
+      - ${WINDOWS_VM_ISO:?WINDOWS_VM_ISO is required}:/custom.iso:ro
+      - ./start.sh:/run/start.sh:ro
+    ports:
+      - "127.0.0.1:8006:8006"
+      - "127.0.0.1:13389:3389/tcp"
+    shm_size: 256m
+    tmpfs:
+      - /var/log/nginx:size=16m,mode=0770,uid=0,gid=1000
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: "4.0"
+    pids_limit: 512
+    stop_grace_period: 2m
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    healthcheck:
+      test: [CMD-SHELL, "test -S /control/qmp.sock && curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8006/ | grep -qx 401"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 15m
