@@ -23,7 +23,7 @@ The model API, prompts, 5 FPS observations, 30 Hz actions, six slices, BGR frame
 
 `--process-name` and game process settings focus only the native Windows backend. QMP neither looks up nor focuses a guest process. Stop before manual interaction, fullscreen changes, login or UAC dialogs. Paused VM, missing/stale screenshots, wrong dimensions and capture errors refuse automatic actions; explicit manual readiness remains necessary. Relative mouse movement and wheel **clicks** retain the action protocol; QMP wheel buttons produce paired down/up events. No second action scheduler or protocol conversion is added.
 
-Raw QMP can fully control the VM; mount it only for this trusted client. Do not publish QMP/QGA on TCP. Advisory client locking does not enforce control ownership against unrelated tools. SIGKILL, loss of QMP or host failure require manual release/recovery. QMP/noVNC shows virtual graphics only; phase 1 does not claim passed-through GPU capture or Genshin compatibility.
+Raw QMP can fully control the VM; mount it only for this trusted client. Do not publish QMP/QGA on TCP. Advisory client locking does not enforce control ownership against unrelated tools. SIGKILL, loss of QMP or host failure require manual release/recovery. QMP/noVNC captures virtual graphics only. A game actually visible on that surface can be controlled after inspection; the separately scoped [live Genshin results](../../deploy/qemu/ACCEPTANCE.md#live-genshin) do not establish independent NVIDIA-output capture or long-running compatibility.
 
 ## Native Windows configuration reference
 

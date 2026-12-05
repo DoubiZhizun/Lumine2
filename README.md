@@ -22,7 +22,9 @@
 
 The client also runs in a separate **Ubuntu 24.04 CPU-only container**, controlling an existing Windows 11 QEMU VM. The native Windows backend remains available. Build from `client/`, using its own Dockerfile and ignore file; the root Dockerfile and server optimizations remain dedicated to the SM120 server.
 
-Start with [Linux installation](client/docs/INSTALL.md#linux-qemu), [QEMU deployment](deploy/qemu/README.md), and the [acceptance record](deploy/qemu/ACCEPTANCE.md). Phase 1 covers virtual-display desktop capture and QMP input. **QMP/noVNC does not capture a passed-through GPU. Genshin, anti-cheat, GPU game capture, and model gameplay are not validated by desktop tests.** The model endpoint is supplied privately; no server redeployment is required.
+Start with [Linux installation](client/docs/INSTALL.md#linux-qemu), [QEMU deployment](deploy/qemu/README.md), and the [acceptance record](deploy/qemu/ACCEPTANCE.md). Phase 1 covers virtual-display desktop capture and QMP input. **QMP/noVNC does not capture an independent passed-through GPU output. Genshin, anti-cheat, GPU game capture, and model gameplay are not validated by desktop tests.** The model endpoint is supplied privately; no server redeployment is required.
+
+A later [live Genshin smoke test](deploy/qemu/ACCEPTANCE.md#live-genshin) verified short control of the game actually visible on VirtIO at 1080p; long-running gameplay and independent NVIDIA-output capture remain unverified.
 
 The [launcher transfer guide](deploy/qemu/GAME-TRANSFER.md) also supports importing an existing SCP staging directory into the guest C: drive in streaming batches, without per-file SHA256.
 An optional [manual game profile](deploy/qemu/README.md#manually-selected-game-profile) supplies 8 vCPU / 8 GiB and reviewed GPU passthrough after a separately authorized host handoff; game capture remains a separate requirement.

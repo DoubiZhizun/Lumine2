@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-05 — Live Genshin control and client-cycle verification
+
+- Inspect the real game on the existing 1080p VirtIO surface. Confirm short camera/movement input through the unchanged Linux QMP backend and the existing model service; distinguish initially valid no-op responses from actual nonzero control.
+- Record a continuous 30-second window: 137 requests, 135 completed batches, 119 nonzero batches, two reasoning outputs, 204.07 ms median batches and 0.97 ms median handoff. The two longer handoffs match reasoning requests exceeding the 200 ms action window. Normal stop 163.12 ms/exit 0, held state empty, VM identity unchanged.
+- Record application-present samples near 30 FPS, including occasional long frames. Continuous-control sample P99 54.07 ms/max 144.84 ms; retain 1080p/resources. Do not claim physical display/browser FPS, long-running stability or full gameplay competence.
+- Clarify continuous `--max-steps 0` versus explicitly bounded tests and how to follow client logs. No core client/server or remote service change; temporary measurement files cleaned, private raw logs/screenshots excluded from Git.
+
 ## 2026-12-05 — Explicit manual game profile and NVIDIA handoff
 
 - Add an opt-in game overlay with 8 vCPU / 8 GiB guest, 8 CPU / 10 GiB container limit and two explicitly configured VFIO functions; keep the desktop baseline unchanged.

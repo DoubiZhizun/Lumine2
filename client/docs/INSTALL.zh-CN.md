@@ -35,6 +35,23 @@ client/scripts/client.sh remove
 
 QMP 来源是**虚拟显示**，不是直通独显输出。GPU 显示/采集与真实游戏仍须分别验收。Linux 使用 SIGINT/TERM，没有 Windows 全局停止热键。另见[配置](CONFIGURATION.zh-CN.md#linux-qemu)与[游戏复制](../../deploy/qemu/GAME-TRANSFER.zh-CN.md)。
 
+### 短测停止与持续运行
+
+正数 `--max-steps` 或外部限时测试脚本会主动结束请求。只有health日志时，先核对 `docker inspect lumine-client --format '{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}'` 和 `docker logs --tail 20 lumine-client`；正常退出并打印已释放输入，不等于推理循环崩溃。相同名称的已停止容器须先用 `client.sh remove` 移除，再启动新会话；不删除Windows容器或卷。
+
+确认游戏画面/焦点后，可显式持续运行（会按协议reset模型会话）：
+
+```bash
+client/scripts/client.sh start --game genshin_impact_cn --target-ready --max-steps 0
+# 另一个终端实时看推理响应和动作批次：
+docker logs --follow --since 1m lumine-client
+# 人工接管前，在另一个终端正常停止：
+client/scripts/client.sh stop
+```
+
+日志中的六片动作以200ms为目标，推理响应、批次执行/交接间隔和游戏渲染FPS分别判断；合法空动作不证明角色移动，主动停止后的cancelled/discarded记录不应算作模型失败。实测与局限见[验收](../../deploy/qemu/ACCEPTANCE.md)。
+
+
 ## 原生 Windows 安装
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">

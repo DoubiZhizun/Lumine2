@@ -35,6 +35,23 @@ A normal evaluation resets the server's existing context; the read-only probe do
 
 The QMP source is the **virtual display**, not GPU passthrough output. GPU display/capture and a real game require separate validation. Linux uses SIGINT/TERM, without the Windows global stop hotkey. See [configuration](CONFIGURATION.md#linux-qemu) and [game transfer](../../deploy/qemu/GAME-TRANSFER.md).
 
+### Bounded tests versus continuous operation
+
+A positive `--max-steps` or an external timed test stops requests deliberately. If the server shows only health checks, inspect `docker inspect lumine-client --format '{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}'` and `docker logs --tail 20 lumine-client` before treating a normal released-input exit as a failed inference loop. Remove an already stopped named client with `client.sh remove` before creating another; keep Windows and volumes intact.
+
+After inspecting the actual game/foreground, explicitly run continuously (normal protocol startup resets model history):
+
+```bash
+client/scripts/client.sh start --game genshin_impact_cn --target-ready --max-steps 0
+# Follow responses and action batches in another terminal:
+docker logs --follow --since 1m lumine-client
+# Stop normally in another terminal before manual control:
+client/scripts/client.sh stop
+```
+
+Six-slice batches target 200 ms. Distinguish response latency, batch execution/handoff gaps and game rendering FPS. Valid no-op actions do not prove movement; deliberately cancelled/discarded records on stop are not model failures. See [measured results and limits](../../deploy/qemu/ACCEPTANCE.md).
+
+
 ## Native Windows installation
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
