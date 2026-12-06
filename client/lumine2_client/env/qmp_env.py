@@ -16,6 +16,7 @@ import cv2
 
 from lumine2_client.env.game_env import GeneralGameEnv
 from lumine2_client.env.qmp import QMP
+from lumine2_client.runtime_log import emit, exception_details
 
 KEYS = {k: k for k in string.ascii_lowercase + string.digits}
 KEYS.update({f'f{i}': f'f{i}' for i in range(1, 13)})
@@ -159,7 +160,10 @@ class QMPInput:
 
 class QMPGameEnv(GeneralGameEnv):
     def __init__(self, *, qmp_socket, frame_dir, guest_frame_dir='/frames',
-                 target_ready=False, **kwargs):
+                 target_ready=False, diagnostics=None, **kwargs):
+        self.diagnostics = diagnostics
+        self._capture_sequence = 0
+        self._capture_state = None
         if not target_ready:
             raise ValueError('Inspect the virtual console and confirm --target-ready before input')
         self._frame_dir = Path(frame_dir)
@@ -185,7 +189,7 @@ class QMPGameEnv(GeneralGameEnv):
         self.qmp = None
         self._pointer = None
         try:
-            self.qmp = QMP(qmp_socket)
+            self.qmp = QMP(qmp_socket, diagnostics=diagnostics)
             self.inputs = QMPInput(self.qmp, Path(qmp_socket).parent / 'lumine-held-inputs.json')
             if not self.qmp.call('query-status')['running']:
                 raise RuntimeError('Windows VM is not running')
@@ -197,9 +201,14 @@ class QMPGameEnv(GeneralGameEnv):
             try:
                 if self._pointer is not None:
                     self._pointer.restore()
+            except BaseException as cleanup_error:
+                emit(diagnostics, 'cleanup_failed', phase='pointer_init', error=exception_details(cleanup_error))
             finally:
                 if self.qmp is not None:
-                    self.qmp.close()
+                    try:
+                        self.qmp.close()
+                    except BaseException as cleanup_error:
+                        emit(diagnostics, 'cleanup_failed', phase='qmp_init', error=exception_details(cleanup_error))
                 self._owner.close()
             raise
 
@@ -211,9 +220,23 @@ class QMPGameEnv(GeneralGameEnv):
         # 5-Hz cache, which otherwise adds 0..200 ms of independent frame age.
         self._check_stop()
         started, started_at = time.monotonic(), time.time()
+        self._capture_sequence = getattr(self, '_capture_sequence', 0) + 1
+        capture = dict(capture_id=self._capture_sequence, started_at_unix=started_at,
+                       phase='screendump', status='pending')
+        self._capture_state = capture
+        diagnostics = getattr(self, 'diagnostics', None)
+        emit(diagnostics, 'capture_started', **capture)
         try:
             self.qmp.call('screendump', {'filename': self._guest_frame, 'format': 'ppm'})
+            capture.update(qmp_ms=(time.monotonic() - started) * 1000,
+                           qmp_timing=self.qmp.last_call_timing if diagnostics is not None else None,
+                           phase='read_decode')
+            reading = time.monotonic()
+            emit(diagnostics, 'capture_phase', capture_id=capture['capture_id'], phase='read_decode',
+                 qmp_ms=capture['qmp_ms'], qmp_timing=capture['qmp_timing'])
             frame = cv2.imread(str(self._local_frame), cv2.IMREAD_COLOR)
+            capture.update(read_decode_ms=(time.monotonic() - reading) * 1000,
+                           shape=list(frame.shape) if frame is not None else None)
             if frame is None or frame.shape != (1080, 1920, 3):
                 raise RuntimeError('QMP virtual display must be 1920x1080 BGR; inspect Windows display settings')
             if time.monotonic() - started > self.max_frame_age_seconds:
@@ -221,11 +244,31 @@ class QMPGameEnv(GeneralGameEnv):
             self._check_stop()
             # Use request start as a conservative timestamp: QMP/file/copy
             # latency must remain visible rather than resetting frame age.
+            capture['phase'] = 'store_frame'
+            storing = time.monotonic()
             self._store_frame(frame, captured_monotonic=started, captured_at_unix=started_at)
+            capture['store_ms'] = (time.monotonic() - storing) * 1000
             self._capture_duration_ms = (time.monotonic() - started) * 1000
-        except Exception as exc:
-            self._capture_failed(exc)
+            capture.update(status='completed', phase='completed', frame_id=self.frame_num)
+        except BaseException as exc:
+            capture.update(status='cancelled' if isinstance(exc, KeyboardInterrupt) else 'error',
+                           error=exception_details(exc))
+            if isinstance(exc, Exception):
+                self._capture_failed(exc)
             raise
+        finally:
+            capture['total_ms'] = (time.monotonic() - started) * 1000
+            if capture['status'] == 'error' and diagnostics is not None:
+                capture['qmp_snapshot'] = self.qmp.diagnostic_snapshot()
+            emit(diagnostics, 'capture_finished', **capture)
+
+    def diagnostic_snapshot(self):
+        captured = self.frame_captured_monotonic
+        return dict(capture=dict(self._capture_state) if getattr(self, '_capture_state', None) else None,
+                    frame_id=self.frame_num,
+                    frame_age_ms=(time.monotonic() - captured) * 1000 if captured is not None else None,
+                    freshness_limit_ms=self.max_frame_age_seconds * 1000,
+                    qmp=self.qmp.diagnostic_snapshot())
 
     def _get_obs(self):
         self._capture_frame()
@@ -237,6 +280,8 @@ class QMPGameEnv(GeneralGameEnv):
         self._capture_frame()
         frame, metadata = super().observe()
         metadata['observation_capture_duration_ms'] = self._capture_duration_ms
+        metadata['capture_id'] = self._capture_sequence
+        metadata['capture_timing'] = dict(self._capture_state)
         return frame, metadata
 
     def step(self, action, *, keep_inputs=None):
@@ -295,23 +340,30 @@ class QMPGameEnv(GeneralGameEnv):
         if self.capture_error:
             raise RuntimeError('Capture failed; refusing input') from self.capture_error
         if self.frame_captured_monotonic is None or time.monotonic() - self.frame_captured_monotonic > self.max_frame_age_seconds:
+            if getattr(self, 'diagnostics', None) is not None:
+                emit(self.diagnostics, 'stale_frame_guard', **self.diagnostic_snapshot())
             raise RuntimeError('No fresh virtual-display frame; refusing input')
         return False
 
     def close(self):
         if self._closed_qmp:
             return
-        try:
-            super().close()
-        finally:
+        failures = []
+        phases = [('environment_release', super().close),
+                  ('held_input_release', self.inputs.release_all),
+                  ('pointer_restore', self._pointer.restore if self._pointer is not None else lambda: None),
+                  ('qmp_close', self.qmp.close),
+                  ('temporary_frame', lambda: self._local_frame.unlink(missing_ok=True)),
+                  ('input_owner_lock', self._owner.close)]
+        for phase, function in phases:
+            emit(self.diagnostics, 'cleanup_started', phase=phase)
             try:
-                self.inputs.release_all()
-            finally:
-                try:
-                    if self._pointer is not None:
-                        self._pointer.restore()
-                finally:
-                    self.qmp.close()
-                    self._local_frame.unlink(missing_ok=True)
-                    self._owner.close()
-                    self._closed_qmp = True
+                function()
+            except BaseException as exc:
+                failures.append(exc)
+                emit(self.diagnostics, 'cleanup_failed', phase=phase, error=exception_details(exc))
+            else:
+                emit(self.diagnostics, 'cleanup_finished', phase=phase)
+        self._closed_qmp = True
+        if failures:
+            raise failures[0]

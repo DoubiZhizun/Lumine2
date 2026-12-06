@@ -22,6 +22,9 @@ deploy/qemu/vm.sh stop
 
 `start` 遇到缺少磁盘/身份状态会拒绝，防止误安装。`stop` 先拒绝仍运行的命名 client，通过 QGA 请求正常关机并等待最多 120 秒，未退出则报错，不强制停止。因此优先 Windows 开始菜单关机，或可信 QGA 请求关机，等待容器 exited 后检查。禁止 `down -v`、强删 VM、删除 storage 或对卡住的客体反复重启。
 
+
+关机前先关闭所有SPICE查看器（已运行的本机窗口用 `deploy/qemu/local-console.sh stop`），并确认QMP `query-spice` 的channels为空。2026-12-06本机QEMU11.1.1/libspice-server0.15.2在查看器连接时于 `spice_server_destroy` 段错误exit139，Windows事件证明客体已完成关机；先断开查看器后同配置复测guest-shutdown/exit0。见[上游问题2265](https://github.com/dockur/windows/issues/2265)。当前stop脚本仅检测不再Running，其“正常关机”打印不证明退出码0，必须另用 `docker inspect --format '{{.State.ExitCode}}' lumine-windows` 核验；异常时保留日志，不强杀或反复重启。这是关闭顺序缓解，未升级二进制。
+
 ## 控制台和本机接口
 
 控制台仅监听 **127.0.0.1:8006**，使用原 guest 用户名/密码认证，默认不开放 LAN/公网。在管理电脑通过已有的 SSH 权限连接宿主：

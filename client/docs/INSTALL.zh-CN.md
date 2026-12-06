@@ -9,8 +9,8 @@
 
 Windows 虚拟机与 client 分为两个容器，不重建根目录 server 镜像。QEMU 定义复用已有安全启动/TPM 客体；先读 [虚拟机准备与资源检查](../../deploy/qemu/README.zh-CN.md)。在 Windows 设置→系统→屏幕中设置虚拟显示为 **1920×1080**，noVNC 应能显示该桌面。合成测试脚本也可为桌面测试设置此分辨率。
 
-1. 将 `client/deploy.env.example` 和 `client/.env.example` 复制到仓库外的私有目录，权限 0600。部署文件设置 `WINDOWS_VM_RUNTIME`、`LUMINE_CLIENT_ENV`、`LUMINE_LOG_DIR`、`LUMINE_IO_GID` 与 LAN DNS；模型文件设置 `MODEL_API_URL=http://<模型主机>.lan:8000/v1/chat/completions`，`NO_PROXY`、`no_proxy` 保留 `.lan`。不改远端服务。
-2. 运行目录应保留 `storage/`、私有 `windows.env` 与 `control/`，新建独立 `frames/` 和日志目录。QEMU 与 client 将同一帧目录挂载为 `/frames`。让可信本机 IO 组对 `control/`、`frames/` 和日志目录有读写/进入权限（目录 2770），将该数字组号填入 `LUMINE_IO_GID`。运行父目录保持 0700，不全树修改磁盘权限，不将 QMP 设为全员可写。
+1. 将 `client/deploy.env.example` 和 `client/.env.example` 复制到仓库外的私有目录，权限 0600。部署文件设置 `WINDOWS_VM_RUNTIME`、`LUMINE_CLIENT_ENV`、`LUMINE_IO_GID` 与 LAN DNS；模型文件设置 `MODEL_API_URL=http://<模型主机>.lan:8000/v1/chat/completions`，`NO_PROXY`、`no_proxy` 保留 `.lan`。不改远端服务。
+2. 运行目录应保留 `storage/`、私有 `windows.env` 与 `control/`，新建独立 `frames/` 目录；`/logs` 使用命名数据卷 `lumine-client-logs`，镜像预设非 root 写入权限。QEMU 与 client 将同一帧目录挂载为 `/frames`。让可信本机 IO 组对 `control/`、`frames/`有读写/进入权限（目录 2770），将该数字组号填入 `LUMINE_IO_GID`。运行父目录保持 0700，不全树修改磁盘权限，不将 QMP 设为全员可写。
 3. 从仓库根目录运行：
 
 ```bash
@@ -26,7 +26,7 @@ Ubuntu 基础镜像固定 digest，Python 依赖版本固定在 `requirements-li
 
 ```bash
 client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn \
-  --start-delay 5 --max-steps 10 --execution-data-path /logs/test-001.jsonl
+  --start-delay 5 --max-steps 10
 client/scripts/client.sh stop
 client/scripts/client.sh remove
 ```
@@ -200,11 +200,10 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
   --game "cyberpunk_2077_cn" `
   --instruction "推进游戏主线剧情" `
   --start-delay 5 `
-  --max-steps 0 `
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+  --max-steps 0
 ```
 
-API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒后开始控制，`--max-steps 0` 表示持续运行直到手动停止。`--execution-data-path` 指定本次日志文件；每次测试建议更换文件名，使用同名文件会追加记录。
+API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒后开始控制，`--max-steps 0` 表示持续运行直到手动停止。日志默认自动保留和清理。`--execution-data-path` 仅用于额外的兼容 JSONL 导出，不受自动清理管理。
 
 倒计时内切到游戏窗口；配置了进程名时，客户端会尝试自动聚焦。使用自己已激活的 Python 环境时，`python run.py` 和 `python -m lumine2_client` 也可启动，参数相同。
 
@@ -231,16 +230,16 @@ API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒�
 
 按 **Ctrl+F12** 或 **Ctrl+C** 停止。客户端会释放模型控制的按键。
 
-运行日志默认保存在 `execution_data/`，对应的服务配置保存在 `.server.jsonl` 文件中。
+默认日志保存在 `execution_data/flight/`（容器为 `/logs/flight/`）的 SQLite 数据库和 screenshots 目录，服务配置也记入运行事件。见[日志与保留策略](LOGGING.zh-CN.md)。
 
 > **完成标志**
 >
-> 控制已停止，`execution_data/` 中可查看本次 JSONL 日志和对应的 `.server.jsonl` 服务配置记录。
+> 控制已停止，可在 flight recorder 中查看本次运行、动作、截图及清理结果。
 
 <details>
 <summary>备注：日志格式与时间字段</summary>
 
-每一步写一条记录到 JSONL 日志（默认在 `execution_data/`），服务配置保存在日志旁的 `.server.jsonl` 文件中。可读时间字段使用运行机器的本地时区并带 UTC 偏移（如 `2026-11-29T15:36:38.443+08:00`），`log_timezone` 记录该偏移；`*_at_unix` 字段是与时区无关的 Unix 时间戳。
+每轮观察记录完整模型响应、动作和分项耗时，每片动作与截图独立保留，默认在 `execution_data/flight/`，容器为 `/logs/flight/`；见[日志与故障回溯](LOGGING.zh-CN.md)。额外 JSONL 导出通过 `--execution-data-path` 显式开启。可读时间字段使用运行机器的本地时区并带 UTC 偏移（如 `2026-11-29T15:36:38.443+08:00`），`log_timezone` 记录该偏移；`*_at_unix` 字段是与时区无关的 Unix 时间戳。
 
 </details>
 
@@ -251,6 +250,6 @@ API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒�
 | [01](#step-1) | 安装中断 | 查看最后一条错误，修复后重新运行 `install.ps1`；手动安装方式见本步骤备注 |
 | [02](#step-2) | 连接失败 | 确认 Server 已启动、地址和端口一致；见[连接排查](CONFIGURATION.zh-CN.md#connection) |
 | [04](#step-4) | 游戏未获得焦点 | 核对 `process_name`，或在倒计时内手动切到游戏窗口 |
-| [05](#step-5) | 找不到运行日志 | 查看启动时打印的日志路径；日志与服务配置记录默认在 `execution_data/` |
+| [05](#step-5) | 找不到运行日志 | 查看启动时打印的日志路径；默认记录在 `execution_data/flight/`（容器 `/logs/flight/`） |
 
 client 被强杀时可能遗留最后一张私有 `lumine-<UUID>.ppm` 临时帧；停止旧输入者后核对并删除该准确文件，不删除共享目录或客体数据。合成验收器只清理本轮新建的 UUID 测试帧。

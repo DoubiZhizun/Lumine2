@@ -147,17 +147,18 @@ class ModelClient:
         print(f"Model server configuration ({mode} mode): "
               + json.dumps(config, ensure_ascii=False), flush=True)
 
-        config_path = Path(str(log_path) + ".server.jsonl")
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        record = {
-            "timestamp": datetime.now().astimezone().isoformat(timespec="milliseconds"),
-            "api_url": self.api_url,
-            "mode": mode,
-            "reasoning": reasoning,
-            "server_config": config,
-        }
-        with config_path.open("a", encoding="utf-8") as fout:
-            fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+        if log_path is not None:
+            config_path = Path(str(log_path) + ".server.jsonl")
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            record = {
+                "timestamp": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                "api_url": self.api_url,
+                "mode": mode,
+                "reasoning": reasoning,
+                "server_config": config,
+            }
+            with config_path.open("a", encoding="utf-8") as fout:
+                fout.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.server_reasoning = reasoning
         return config
 

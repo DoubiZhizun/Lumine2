@@ -157,8 +157,7 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
   --game "cyberpunk_2077_en" `
   --instruction "Progress through the main storyline" `
   --start-delay 5 `
-  --max-steps 0 `
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+  --max-steps 0
 ```
 
 Switch to the game window during the 5-second countdown. Press **Ctrl+F12** (global hotkey) or **Ctrl+C** in the client terminal at any time to stop immediately.
@@ -166,10 +165,10 @@ Switch to the game window during the 5-second countdown. Press **Ctrl+F12** (glo
 <details>
 <summary>Notes: parameters, built-in prompts, and logs</summary>
 
-- **Core arguments:** `--game` selects the prompt in [client/prompts/games/](client/prompts/games/), `--instruction` sets the task, and `--process-name` names the game executable for window focusing. `--start-delay` defaults to `5` seconds; `--max-steps 0` runs until stopped manually (set a positive integer to stop after N steps). Use a new `--execution-data-path` per run to avoid appending to an earlier log.
+- **Core arguments:** `--game` selects the prompt in [client/prompts/games/](client/prompts/games/), `--instruction` sets the task, and `--process-name` names the game executable for window focusing. `--start-delay` defaults to `5` seconds; `--max-steps 0` runs until stopped manually (set a positive integer to stop after N steps). Default logs have automatic retention; `--execution-data-path` enables an additional legacy JSONL export outside retention.
 - **Built-in game prompts:** [client/prompts/games/](client/prompts/games/) includes ready-to-use Chinese and English prompts for *Genshin Impact* (`genshin_impact_cn` / `genshin_impact_en`), *Cyberpunk 2077* (`cyberpunk_2077_cn` / `cyberpunk_2077_en`), and *Marvel’s Spider-Man 2* (`spider_man_2_cn` / `spider_man_2_en`). Filenames ending in `_en` automatically pair with English mode templates. Omit `--game` to choose interactively, or add your own `client/prompts/games/<game>.txt` following [adding a game](client/docs/CONFIGURATION.md#prompts).
 - **Defaults & modes:** Per-game instructions, process names, and release keys can be stored in [client/config.json](client/config.json) (CLI flags take priority). Client automatically adapts to Server’s Adaptive Thinking or Instant mode.
-- **Stopping & logs:** Stopping Client leaves Server running for your next session; press **Ctrl+C** in the Server terminal to release GPU memory. Execution logs are saved to `client/execution_data/` as JSONL files recording each step’s input frame, reasoning thought, executed keyboard/mouse actions, and timing, making it easy to replay, inspect, and debug runs. Note that long sessions can accumulate large log files; you can safely delete them if they are no longer needed.
+- **Stopping & logs:** Stopping Client leaves Server running for your next session; press **Ctrl+C** in the Server terminal to release GPU memory. The default flight recorder in `client/execution_data/flight/` (`/logs/flight/` in Docker) retains runtime events, full model replies, action slices and screenshots with automatic count/time retention. See [logging and incident review](client/docs/LOGGING.md).
 
 </details>
 

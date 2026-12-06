@@ -9,8 +9,8 @@
 
 Use a separate Windows VM and a separate client container; do not rebuild the root server image. The shipped QEMU definition reuses an already installed secure-boot/TPM guest. See [VM preparation and resource checks](../../deploy/qemu/README.md) before starting it. Set its virtual display to **1920×1080** in Windows Settings → System → Display; noVNC must show that display. The synthetic test script can set this resolution for a desktop test.
 
-1. Copy `client/deploy.env.example` and `client/.env.example` into a private directory outside the checkout. Set permissions to 0600. Set `WINDOWS_VM_RUNTIME`, `LUMINE_CLIENT_ENV`, `LUMINE_LOG_DIR`, `LUMINE_IO_GID` and your LAN DNS in the deployment file. In the model file set `MODEL_API_URL=http://<model-host>.lan:8000/v1/chat/completions`; retain `.lan` in `NO_PROXY` and `no_proxy`. No remote service changes are made.
-2. The VM runtime must contain its existing `storage/`, private `windows.env`, and `control/`; create separate `frames/` and log directories. QEMU and client must see the same frames directory as `/frames`. Give the trusted host IO group write/execute access to `control/`, `frames/` and logs (directories 2770), and use `LUMINE_IO_GID` for that numeric group. Parent runtime stays 0700. Do not chmod the whole guest disk tree or make QMP world-accessible.
+1. Copy `client/deploy.env.example` and `client/.env.example` into a private directory outside the checkout. Set permissions to 0600. Set `WINDOWS_VM_RUNTIME`, `LUMINE_CLIENT_ENV`, `LUMINE_IO_GID` and your LAN DNS in the deployment file. In the model file set `MODEL_API_URL=http://<model-host>.lan:8000/v1/chat/completions`; retain `.lan` in `NO_PROXY` and `no_proxy`. No remote service changes are made.
+2. The VM runtime must contain its existing `storage/`, private `windows.env`, and `control/`; create a separate `frames/` directory. `/logs` uses the `lumine-client-logs` named volume with non-root permissions prepared by the image. QEMU and client must see the same frames directory as `/frames`. Give the trusted host IO group write/execute access to `control/` and `frames/` (directories 2770), and use `LUMINE_IO_GID` for that numeric group. Parent runtime stays 0700. Do not chmod the whole guest disk tree or make QMP world-accessible.
 3. From the repository root run:
 
 ```bash
@@ -26,7 +26,7 @@ The base Ubuntu image is pinned by digest and Python dependencies by version in 
 
 ```bash
 client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn \
-  --start-delay 5 --max-steps 10 --execution-data-path /logs/test-001.jsonl
+  --start-delay 5 --max-steps 10
 client/scripts/client.sh stop
 client/scripts/client.sh remove
 ```
@@ -200,11 +200,10 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
   --game "cyberpunk_2077_en" `
   --instruction "Progress through the main storyline" `
   --start-delay 5 `
-  --max-steps 0 `
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+  --max-steps 0
 ```
 
-Match the API port to Server in step 2. `--start-delay 5` waits five seconds before control begins; `--max-steps 0` runs until you stop it manually. `--execution-data-path` selects the log file. Use a new filename for each test; reusing one appends records.
+Match the API port to Server in step 2. `--start-delay 5` waits five seconds before control begins; `--max-steps 0` runs until you stop it manually. Logs use automatic retention by default. `--execution-data-path` enables an additional legacy JSONL export outside automatic retention.
 
 Switch to the game during the countdown; with a process name configured, the client attempts automatic focus. With your own Python environment activated, `python run.py` and `python -m lumine2_client` accept the same arguments.
 
@@ -231,16 +230,16 @@ See [configuration C](CONFIGURATION.md#command-line) for startup arguments.
 
 Press **Ctrl+F12** or **Ctrl+C** to stop. The client releases model-controlled keys.
 
-Run logs are saved under `execution_data/` by default, with server settings in the accompanying `.server.jsonl` file.
+Default logs use a SQLite database and screenshots under `execution_data/flight/` (`/logs/flight/` in Docker), including server configuration events. See [logging and retention](LOGGING.md).
 
 > **Completion check**
 >
-> Control has stopped, and `execution_data/` contains the JSONL run log and its `.server.jsonl` configuration record.
+> Control has stopped; the flight recorder contains runtime events, actions, screenshots and cleanup results.
 
 <details>
 <summary>Notes: log format and timestamps</summary>
 
-Each step writes a JSONL record, by default under `execution_data/`. Server configuration is saved beside the log in a `.server.jsonl` file. Human-readable timestamps use the runtime machine's local timezone and include the UTC offset, for example `2026-11-29T15:36:38.443+08:00`. `log_timezone` records that offset; `*_at_unix` fields are timezone-independent Unix timestamps.
+Each observation retains the full model reply, actions and component timings; individual action slices and screenshots have separate retention under `execution_data/flight/` (`/logs/flight/` in Docker). See [logging and incident review](LOGGING.md). Enable an additional legacy JSONL export explicitly with `--execution-data-path`. Human-readable timestamps use the runtime machine's local timezone and include the UTC offset, for example `2026-11-29T15:36:38.443+08:00`. `log_timezone` records that offset; `*_at_unix` fields are timezone-independent Unix timestamps.
 
 </details>
 
@@ -251,6 +250,6 @@ Each step writes a JSONL record, by default under `execution_data/`. Server conf
 | [01](#step-1) | Installation stops | Read the last error, fix it and rerun `install.ps1`; see this step's notes for manual installation |
 | [02](#step-2) | Connection failure | Confirm Server is running and the address and port match; see [connection troubleshooting](CONFIGURATION.md#connection) |
 | [04](#step-4) | Game is not focused | Check `process_name` or switch to the game manually during the countdown |
-| [05](#step-5) | Run logs not found | Check the log path printed at startup; logs and server settings default to `execution_data/` |
+| [05](#step-5) | Run logs not found | Check the log path printed at startup; default records are in `execution_data/flight/` (`/logs/flight/` in Docker) |
 
 A killed client may leave its last private `lumine-<UUID>.ppm` temporary frame. After stopping the old owner, inspect and remove that exact file if needed; do not delete the shared directory or guest data. The synthetic runner cleans only new UUID frames from its own test window.

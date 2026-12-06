@@ -18,8 +18,8 @@ API、提示词、5 FPS 观察、30 Hz 动作、六片协议、BGR 帧和 1280×
 | `--target-ready` | QMP 评测前必需的人工画面/焦点确认，不会检测客体后续失焦 |
 | `--probe` | 只读检查模型/DNS 与虚拟屏截图，不 reset、不输入 |
 | `--release-inputs` | 旧单 client 停止后释放记录为仍按住的按键与按钮 |
-| `--record-frames` | QMP 日志图像显式开关，默认连嵌套推理历史中的帧也不保存 |
-| `--execution-data-path /logs/name.jsonl` | 只读容器内可写的私有日志挂载；Compose 用 `LUMINE_LOG_ROOT` 默认写此处 |
+| `--record-frames` | 额外内嵌预处理帧；默认已另存原分辨率 JPEG 截图 |
+| `--execution-data-path /logs/name.jsonl` | 额外兼容 JSONL 导出，不受自动清理管理；默认使用 /logs/flight |
 
 `--process-name` 与 game 进程配置仅用于 Windows 原生后端焦点，QMP 不查找或聚焦客体进程。人工操作、全屏切换、登录或 UAC 窗口前停止 client。VM 暂停、截图缺失/过期、尺寸错误或采集错误会拒绝自动动作；人工确认仍是必要前提。相对鼠标与滚轮**格数**保持原动作协议，QMP 滚轮按钮成对按下/释放，不新增第二套动作调度。
 
@@ -200,8 +200,8 @@ QMP在每次请求观察时重新采集虚拟屏，替代独立定时的5Hz截�
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--execution-data-path</code></td>
-      <td valign="top" style="overflow-wrap: anywhere;">JSONL 日志路径</td>
-      <td valign="top" style="overflow-wrap: anywhere;"><code>execution_<wbr>data/<wbr>general_<wbr>game_<wbr>async_<wbr>&lt;时间&gt;.jsonl</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">额外兼容 JSONL 导出路径</td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>None (managed flight recorder)</code></td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--config</code></td>

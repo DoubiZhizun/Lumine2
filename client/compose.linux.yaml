@@ -33,8 +33,11 @@ services:
     volumes:
       - ${WINDOWS_VM_RUNTIME:?Set WINDOWS_VM_RUNTIME}/control:/control
       - ${WINDOWS_VM_RUNTIME}/frames:/frames
-      - ${LUMINE_LOG_DIR:?Set LUMINE_LOG_DIR}:/logs
+      - client_logs:/logs
     stop_grace_period: 30s
     logging:
       driver: local
       options: {max-size: 5m, max-file: "2"}
+volumes:
+  client_logs:
+    name: lumine-client-logs

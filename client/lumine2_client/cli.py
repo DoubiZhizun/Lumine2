@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from lumine2_client.config import CONFIG_PATH, apply_config
 from lumine2_client.env.stop_hotkey import StopController
 from lumine2_client.model.action_protocol import ACTION_FPS, OBS_FPS
 from lumine2_client.model.interruptible import InterruptibleModel
+from lumine2_client.runtime_log import RuntimeLog, emit, exception_details
 from lumine2_client.paths import PROMPT_ROOT
 
 
@@ -23,7 +25,7 @@ def parse_args(argv=None):
     parser.add_argument("--guest-frame-dir", default=os.environ.get("QEMU_GUEST_FRAME_DIR", "/frames"))
     parser.add_argument("--target-ready", action="store_true",
                         help="Confirm you inspected the virtual console and the intended window is foreground; manual focus only")
-    parser.add_argument("--record-frames", action="store_true", help="Opt in to saving full image frames in QMP evaluation logs")
+    parser.add_argument("--record-frames", action="store_true", help="Also embed processed frames in step data; native-resolution JPEG screenshots are always retained separately")
     parser.add_argument("--release-inputs", action="store_true", help="Clear recorded held QMP keys/buttons after stopping the sole client")
     parser.add_argument("--probe", action="store_true", help="Check container DNS, model health/protocol and screenshot without reset or input")
     parser.add_argument("--instruction",
@@ -37,7 +39,7 @@ def parse_args(argv=None):
                         help="Seconds before focusing/controlling the game (default: %(default)s)")
     parser.add_argument("--monitor-index", type=int, default=1)
     parser.add_argument("--max-steps", type=int, default=0, help="0 runs until Ctrl+F12")
-    parser.add_argument("--execution-data-path", type=Path)
+    parser.add_argument("--execution-data-path", type=Path, help="Optional additional append-only JSONL export, outside automatic retention")
     parser.add_argument("--config", type=Path,
                         help=f"JSON config file (default: {CONFIG_PATH.name} in the client directory)")
     args = parser.parse_args(argv)
@@ -145,38 +147,57 @@ def run_evaluation(run_loop, argv=None):
         f"general_game_async_{datetime.now():%Y%m%d_%H%M%S_%f}.jsonl"
     )
     save_path.parent.mkdir(parents=True, exist_ok=True)
-    print(f"Execution log: {save_path.resolve()}", flush=True)
+    if args.execution_data_path is not None:
+        print(f"Additional JSONL export (outside managed retention): {save_path.resolve()}", flush=True)
     print("Stop with Ctrl+C/SIGTERM" + (" or Ctrl+F12." if args.backend == "windows" else ". Stop before manual control; QMP cannot detect focus changes."), flush=True)
+    recorder_root = Path(os.environ.get('LUMINE_LOG_ROOT', save_path.parent)) / 'flight'
+    print(f"Flight recorder: {recorder_root.resolve()}", flush=True)
     try:
-        with StopController() as stop, make_model_client() as client:
-            server_config = stop.call(client.check_server_config, log_path=save_path)
-            prompt = load_prompt(args.game, client.mode)
-            system_prompt = build_system_prompt(
-                prompt, args.instruction, server_config.get("reasoning_history_rounds"))
-            model = InterruptibleModel(client, stop)
-            # Reset before the countdown so server setup cannot consume switch time.
-            model.reset()
-            if args.backend == "qmp":
-                print(f"Virtual console target manually confirmed; starting in {args.start_delay:g}s.", flush=True)
-            elif args.process_name:
-                print(f"Model ready; focusing game process {args.process_name} in {args.start_delay:g}s.", flush=True)
-            else:
-                print(f"Model ready; switch to the open game within {args.start_delay:g}s.", flush=True)
-            stop.wait(args.start_delay)
-            env_options = dict(obs_fps=OBS_FPS, action_fps=ACTION_FPS,
-                               monitor_index=args.monitor_index, stop_event=stop.event)
-            if args.backend == "qmp":
-                from lumine2_client.env.qmp_env import QMPGameEnv
-                game = QMPGameEnv(qmp_socket=args.qmp_socket, frame_dir=args.frame_dir,
-                                  guest_frame_dir=args.guest_frame_dir, target_ready=args.target_ready,
-                                  **env_options)
-            else:
-                from lumine2_client.env.game_env import GeneralGameEnv
-                game = GeneralGameEnv(process_name=args.process_name, **env_options)
-            try:
-                with save_path.open("a", encoding="utf-8") as fout:
-                    run_loop(game, model, args, fout, system_prompt=system_prompt)
-            finally:
-                game.close()
+        with RuntimeLog(recorder_root) as runtime:
+            args.runtime_log = runtime
+            with StopController() as stop, make_model_client() as client:
+                runtime.emit('startup_phase', phase='model_config')
+                server_config = stop.call(client.check_server_config, log_path=None)
+                runtime.emit('server_config', config=server_config)
+                prompt = load_prompt(args.game, client.mode)
+                system_prompt = build_system_prompt(
+                    prompt, args.instruction, server_config.get("reasoning_history_rounds"))
+                model = InterruptibleModel(client, stop)
+                # Reset before the countdown so server setup cannot consume switch time.
+                runtime.emit('startup_phase', phase='model_reset')
+                model.reset()
+                if args.backend == "qmp":
+                    print(f"Virtual console target manually confirmed; starting in {args.start_delay:g}s.", flush=True)
+                elif args.process_name:
+                    print(f"Model ready; focusing game process {args.process_name} in {args.start_delay:g}s.", flush=True)
+                else:
+                    print(f"Model ready; switch to the open game within {args.start_delay:g}s.", flush=True)
+                stop.wait(args.start_delay)
+                env_options = dict(obs_fps=OBS_FPS, action_fps=ACTION_FPS,
+                                   monitor_index=args.monitor_index, stop_event=stop.event)
+                runtime.emit('startup_phase', phase='environment_init', backend=args.backend)
+                if args.backend == "qmp":
+                    from lumine2_client.env.qmp_env import QMPGameEnv
+                    game = QMPGameEnv(qmp_socket=args.qmp_socket, frame_dir=args.frame_dir,
+                                      guest_frame_dir=args.guest_frame_dir, target_ready=args.target_ready, diagnostics=runtime,
+                                      **env_options)
+                else:
+                    from lumine2_client.env.game_env import GeneralGameEnv
+                    game = GeneralGameEnv(process_name=args.process_name, **env_options)
+                game.diagnostics = runtime
+                try:
+                    with save_path.open("a", encoding="utf-8") if args.execution_data_path is not None else nullcontext(None) as fout:
+                        run_loop(game, model, args, fout, system_prompt=system_prompt)
+                finally:
+                    primary = sys.exc_info()[1]
+                    runtime.emit('cleanup_started', phase='environment_close')
+                    try:
+                        game.close()
+                    except BaseException as exc:
+                        runtime.emit('cleanup_failed', phase='environment_close', error=exception_details(exc))
+                        if primary is None:
+                            raise
+                    else:
+                        runtime.emit('cleanup_finished', phase='environment_close')
     except KeyboardInterrupt:
-        print("Stopped. Model-controlled keys and mouse buttons released.", flush=True)
+        print("Stopped. Input cleanup results are recorded in the flight recorder.", flush=True)

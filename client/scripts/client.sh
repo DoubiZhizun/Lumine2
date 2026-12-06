@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-: "${LUMINE_DEPLOY_ENV:?Set LUMINE_DEPLOY_ENV to the private Compose path configuration}"
-compose=(docker compose --env-file "$LUMINE_DEPLOY_ENV" -f "$here/compose.linux.yaml")
 command=${1:-help}
+if [[ "$command" != logs ]]; then
+  : "${LUMINE_DEPLOY_ENV:?Set LUMINE_DEPLOY_ENV to the private Compose path configuration}"
+fi
+compose=(docker compose --env-file "${LUMINE_DEPLOY_ENV:-}" -f "$here/compose.linux.yaml")
 if (($#)); then shift; fi
 case "$command" in
   build) "${compose[@]}" build "$@" ;;
@@ -20,5 +22,12 @@ case "$command" in
     docker rm lumine-client
     ;;
   test) "${compose[@]}" run --rm --no-deps --entrypoint python client -m unittest discover -s tests -v ;;
-  *) echo 'Usage: client.sh {build|start [client options]|probe|release|stop|remove|test}'; exit 2 ;;
+  logs)
+    # No VM/model/config mounts; works while the actual client is stopped.
+    docker run --rm --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges --memory 256m --cpus 1 \
+      --mount type=volume,source=lumine-client-logs,target=/logs \
+      --entrypoint python lumine2-client:phase1 -m lumine2_client.runtime_log --table "${1:-summary}"
+    ;;
+  *) echo 'Usage: client.sh {build|start [client options]|probe|release|stop|remove|test|logs [summary|events|actions|steps]}'; exit 2 ;;
 esac

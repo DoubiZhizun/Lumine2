@@ -18,8 +18,8 @@ The model API, prompts, 5 FPS observations, 30 Hz actions, six slices, BGR frame
 | `--target-ready` | Required manual visual confirmation before QMP evaluation; cannot detect guest focus loss |
 | `--probe` | Read-only remote model/DNS and virtual capture checks, no reset/input |
 | `--release-inputs` | Release recorded held keys/buttons after the old sole client has stopped |
-| `--record-frames` | Opt in to image records for QMP; default omits frames even in nested reasoning history |
-| `--execution-data-path /logs/name.jsonl` | Writable private log mount; Compose defaults logs here via `LUMINE_LOG_ROOT` |
+| `--record-frames` | Additionally embed processed frames; native-resolution JPEG screenshots are already saved by default |
+| `--execution-data-path /logs/name.jsonl` | Additional legacy JSONL export, outside retention; default recorder is /logs/flight |
 
 `--process-name` and game process settings focus only the native Windows backend. QMP neither looks up nor focuses a guest process. Stop before manual interaction, fullscreen changes, login or UAC dialogs. Paused VM, missing/stale screenshots, wrong dimensions and capture errors refuse automatic actions; explicit manual readiness remains necessary. Relative mouse movement and wheel **clicks** retain the action protocol; QMP wheel buttons produce paired down/up events. No second action scheduler or protocol conversion is added.
 
@@ -200,8 +200,8 @@ Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` a
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--execution-data-path</code></td>
-      <td valign="top" style="overflow-wrap: anywhere;">JSONL log path</td>
-      <td valign="top" style="overflow-wrap: anywhere;"><code>execution_<wbr>data/<wbr>general_<wbr>game_<wbr>async_<wbr>&lt;timestamp&gt;.jsonl</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Additional legacy JSONL export path</td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>None (managed flight recorder)</code></td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--config</code></td>

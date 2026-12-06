@@ -4,9 +4,11 @@ from collections import deque
 from dataclasses import dataclass
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import time
+import sys
 
 from lumine2_client.step_log import StepLogger
 from lumine2_client.cli import run_evaluation
+from lumine2_client.runtime_log import emit, exception_details
 
 
 RETRY_BACKOFF_SECONDS = 0.25
@@ -62,6 +64,8 @@ def _execute_batch(game, action, timing, release_keys, next_response=None):
         return bool(next_action) and "error" not in record and not game.stop_event.is_set()
 
     timing.update(action_started_at_unix=time.time(), action_started_monotonic=time.perf_counter())
+    game._log_observation_index = timing.get('observation_index')
+    game._log_slice_index = 0
     try:
         game.step(action, keep_inputs=successor_ready)
     finally:
@@ -79,10 +83,12 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     from lumine2_client.model.inference import infer_action, error_details, process_frame, cancelled_record
 
     instruction = args.instruction
+    diagnostics = getattr(args, 'runtime_log', None)
 
     inference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-inference")
     action_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-action")
-    logger = StepLogger(fout, record_frames=(args.backend == "windows" or args.record_frames))
+    logger = StepLogger(fout, record_frames=args.record_frames if diagnostics is not None else (args.backend == "windows" or args.record_frames),
+                        recorder=diagnostics)
     pending = executing = queued = None
     active_record = None
     active_timing = {}
@@ -101,6 +107,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             if records[0].get("context_recovery_status") in {"pending", "retrying"}:
                 break
             record = records[0]
+            if diagnostics is not None:
+                record['session_id'] = diagnostics.session_id
             action_index = (record["observation_index"]
                             if "action_started_elapsed_ms" in record else None)
             logger.submit(record, record["observation_index"] + 1, action_index)
@@ -108,8 +116,12 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
 
     def capture_observation(index):
         game._check_stop()
+        emit(diagnostics, 'observation_started', observation_index=index)
         obs, metadata = game.observe()
-        observations[index] = dict(metadata, request_queued_at_unix=time.time(), instruction=instruction)
+        if diagnostics is not None:
+            metadata['screenshot_path'] = diagnostics.frame(obs, observation_index=index)
+        observations[index].update(metadata, request_queued_at_unix=time.time(), instruction=instruction)
+        emit(diagnostics, 'observation_ready', observation_index=index, **metadata)
         return obs
 
     def capture_and_infer(index):
@@ -117,12 +129,15 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         # coordinator can dispatch the current action while this fresh frame
         # is captured, instead of adding capture time between action batches.
         obs = capture_observation(index)
+        emit(diagnostics, 'inference_started', observation_index=index)
         return infer_action(model_client, obs, instruction,
                             {"role": "system", "content": system_prompt},
                             index, process_frame, parse_output)
 
     def submit_observation():
         nonlocal requests
+        # Establish identity BEFORE capture can fail (also on native Windows).
+        observations[requests] = dict(observation_started_at_unix=time.time(), instruction=instruction)
         if args.backend == "qmp":
             future = inference_executor.submit(capture_and_infer, requests)
         else:
@@ -149,6 +164,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                 active_record["action_started_elapsed_ms"] = (active_timing["action_started_monotonic"] - started) * 1000
             if "action_finished_monotonic" in active_timing:
                 active_record["action_finished_elapsed_ms"] = (active_timing["action_finished_monotonic"] - started) * 1000
+            emit(diagnostics, 'action_finished',
+                 status='interrupted' if active_record['action_status'] == 'interrupted' else 'executed', **active_timing)
         active_record.update(action_status="executed",
                              action_completed_at_unix=active_timing["action_finished_at_unix"],
                              action_completed_elapsed_ms=active_record["action_finished_elapsed_ms"])
@@ -163,6 +180,9 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             response_elapsed_ms=(received_at - started) * 1000,
             action_status="inference_error" if "error" in record else "empty_action",
         )
+        emit(diagnostics, 'inference_finished', observation_index=record['observation_index'],
+             status=record.get('inference_status'), error_phase=record.get('error_phase'),
+             inference_latency_ms=record.get('inference_latency_ms'))
         records.append(record)
         return thought, action, record
 
@@ -173,6 +193,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         while True:
             game._check_stop()
             logger.check()
+            if diagnostics is not None:
+                diagnostics.check()
             if executing is not None and executing.done():
                 collect_action()
                 executing = None
@@ -249,11 +271,12 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                 action, active_record = queued
                 queued = None
                 game._check_stop()
-                active_timing = {}
+                active_timing = {'observation_index': active_record['observation_index']}
                 executing = action_executor.submit(
                     _execute_batch, game, action, active_timing,
                     args.handoff_release_keys, pending)
                 active_record["action_status"] = "executing"
+                emit(diagnostics, 'action_started', observation_index=active_record['observation_index'])
 
             flush_records()
             futures = [future for future in (pending, executing) if future is not None]
@@ -267,46 +290,78 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                 # Only consecutive inference failures take this backoff path.
                 # A normal late response still hands off immediately.
                 game._wait(min(0.02, retry.remaining()))
+    except BaseException as exc:
+        snapshot = None
+        if diagnostics is not None and hasattr(game, 'diagnostic_snapshot'):
+            try:
+                snapshot = game.diagnostic_snapshot()
+            except BaseException as snapshot_error:
+                snapshot = dict(snapshot_error=exception_details(snapshot_error))
+        emit(diagnostics, 'loop_stopped' if isinstance(exc, KeyboardInterrupt) else 'loop_failed',
+             error=exception_details(exc), requests=requests,
+             snapshot=snapshot)
+        raise
     finally:
+        primary_error = sys.exc_info()[1]
+        cleanup_errors = []
+
+        def cleanup(phase, function):
+            emit(diagnostics, 'cleanup_started', phase=phase)
+            try:
+                function()
+            except BaseException as exc:
+                cleanup_errors.append(exc)
+                emit(diagnostics, 'cleanup_failed', phase=phase, error=exception_details(exc))
+            else:
+                emit(diagnostics, 'cleanup_finished', phase=phase)
+
         if recovery_record is not None and recovery_record.get("context_recovery_status") in {"pending", "retrying"}:
             recovery_record["context_recovery_status"] = "cancelled"
-        # Both workers share this event. Never release keys on the coordinator
-        # while the action worker can still press them.
         game.stop_event.set()
         if pending is not None:
             pending.cancel()
-        action_executor.shutdown(wait=True, cancel_futures=True)
+        cleanup('action_worker', lambda: action_executor.shutdown(wait=True, cancel_futures=True))
         if active_record is not None and active_record["action_status"] == "executing":
-            # Stop can race with a successfully completed batch. Read its real
-            # outcome after the input worker has drained instead of guessing.
-            try:
-                collect_action()
-            except BaseException:
-                pass  # Status/error are logged; preserve the original exit.
-        try:
-            try:
-                game._execute_no_op_action()
-            finally:
-                inference_executor.shutdown(wait=True, cancel_futures=True)
-                if pending is not None and not pending.cancelled() and pending.exception() is None:
-                    # Retain an already-completed late reply without executing it.
-                    _, action, record = collect_response(pending)
-                    if action and "error" not in record:
-                        record["action_status"] = "discarded"
-                elif pending is not None:
-                    # An interrupted HTTP wait is still a requested step. Keep
-                    # its identity and known times without inventing a reply.
-                    index = requests - 1
-                    record = cancelled_record(
-                        model_client, index, observations.pop(index, {}),
-                        cancelled=pending.cancelled())
-                    records.append(record)
-                for record in records:
-                    if record["action_status"] == "queued":
-                        record["action_status"] = "discarded"
-                flush_records()
-        finally:
-            logger.close()
+            cleanup('action_result', collect_action)
+        cleanup('release_inputs', game._execute_no_op_action)
+        cleanup('inference_worker', lambda: inference_executor.shutdown(wait=True, cancel_futures=True))
+
+        def retain_pending():
+            if pending is None:
+                return
+            index = requests - 1
+            if not pending.cancelled() and pending.exception() is None:
+                _, action, record = collect_response(pending)
+                if action and "error" not in record:
+                    record["action_status"] = "discarded"
+            elif not pending.cancelled() and isinstance(pending.exception(), Exception):
+                # Capture never reached infer_action. Keep the real failure;
+                # it must not be mislabeled as an HTTP cancellation.
+                exc = pending.exception()
+                record = dict(observations.pop(index, {}), observation_index=index,
+                              action_status="observation_error", inference_status="not_started",
+                              error_phase="capture", error=str(exc), error_chain=exception_details(exc),
+                              inference_finished_at_unix=time.time())
+                records.append(record)
+                emit(diagnostics, 'observation_failed', observation_index=index, error=exception_details(exc))
+            else:
+                records.append(cancelled_record(
+                    model_client, index, observations.pop(index, {}), cancelled=pending.cancelled()))
+
+        cleanup('pending_record', retain_pending)
+        # Native Windows captures synchronously, before a Future exists.
+        for index, metadata in observations.items():
+            records.append(dict(metadata, observation_index=index, action_status="observation_error",
+                                inference_status="not_started", error_phase="capture",
+                                error_chain=exception_details(primary_error) if primary_error else [],
+                                inference_finished_at_unix=time.time()))
+        for record in records:
+            if record["action_status"] in {"queued", "executing"}:
+                record["action_status"] = "discarded"
+        cleanup('step_records', flush_records)
+        cleanup('step_log', logger.close)
+        if primary_error is None and cleanup_errors:
+            raise cleanup_errors[0]
 
 
 def main(argv=None):

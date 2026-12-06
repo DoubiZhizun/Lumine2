@@ -22,6 +22,9 @@ deploy/qemu/vm.sh stop
 
 `vm.sh start` refuses a missing disk/identity contract. `stop` uses QGA to request normal Windows shutdown, waits up to 120 seconds and refuses to force-stop a guest that has not exited. It first refuses a running named client. Prefer the Windows Start → Shut down menu or trusted QGA shutdown, wait for an exited container, and inspect before any further action. Do not use `down -v`, force-remove the VM, delete storage, or bypass a stuck guest by repeated restarts.
 
+
+Close every SPICE viewer before shutdown (for an already-running local window, use `deploy/qemu/local-console.sh stop`) and verify that QMP `query-spice` has no channels. On this host, QEMU 11.1.1/libspice-server 0.15.2 crashed in `spice_server_destroy` with exit 139 while a viewer remained connected, after Windows had completed shutdown. Closing the viewer first produced `guest-shutdown` and exit 0 with the same configuration; see [upstream issue 2265](https://github.com/dockur/windows/issues/2265). The current stop script checks only that the container is no longer running: its success message does not prove exit 0. Also check `docker inspect --format '{{.State.ExitCode}}' lumine-windows`, and retain logs on failure instead of force-stopping or repeatedly restarting. This is a shutdown-order workaround; the binaries were not upgraded.
+
 ## Console and local management
 
 The console binds **127.0.0.1:8006** and requires the existing guest username/password. It has no public/LAN binding by default. On a management PC, use an existing authorized SSH connection to the host:

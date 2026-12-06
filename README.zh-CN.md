@@ -157,8 +157,7 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
   --game "cyberpunk_2077_cn" `
   --instruction "推进游戏主线剧情" `
   --start-delay 5 `
-  --max-steps 0 `
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+  --max-steps 0
 ```
 
 在 5 秒倒计时内切回游戏窗口；运行过程中随时按 **Ctrl+F12**（全局热键）或在客户端终端按 **Ctrl+C** 即可立即停止。
@@ -166,10 +165,10 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 <details>
 <summary>备注：参数说明、内置提示词与运行日志</summary>
 
-- **核心参数：** `--game` 选择 [client/prompts/games/](client/prompts/games/) 中的游戏 system prompt，`--instruction` 指定任务，`--process-name` 指定游戏可执行文件名用于自动聚焦窗口。`--start-delay` 默认 5 秒；`--max-steps 0` 表示持续运行直到手动停止（设为正整数可在固定步数后自动结束）。每次测试建议使用新的 `--execution-data-path`，同名文件会追加写入。
+- **核心参数：** `--game` 选择 [client/prompts/games/](client/prompts/games/) 中的游戏 system prompt，`--instruction` 指定任务，`--process-name` 指定游戏可执行文件名用于自动聚焦窗口。`--start-delay` 默认 5 秒；`--max-steps 0` 表示持续运行直到手动停止（设为正整数可在固定步数后自动结束）。默认日志自动清理；`--execution-data-path` 仅启用额外的兼容 JSONL 导出，不受自动清理管理。
 - **内置提示词：** [client/prompts/games/](client/prompts/games/) 内置了《原神》（`genshin_impact_cn` / `genshin_impact_en`）、《赛博朋克 2077》（`cyberpunk_2077_cn` / `cyberpunk_2077_en`）和《漫威蜘蛛侠 2》（`spider_man_2_cn` / `spider_man_2_en`）的中英文 system prompt（`--game` 需与去掉 `.txt` 后的文件名一致；省略 `--game` 可交互选择）。如需游玩其他游戏，可按[新增游戏指南](client/docs/CONFIGURATION.zh-CN.md#prompts)编写 `client/prompts/games/<游戏名>.txt`。
 - **配置文件与模式自动适配：** 默认任务、进程名和交接释放按键可预先保存在 [client/config.json](client/config.json)（命令行参数优先）。客户端会自动匹配服务端的 Adaptive Thinking 或 Instant 模式。
-- **停止与日志：** 停止 Client 后 Server 仍会保持就绪，方便直接开启下一次测试；需释放显存时在 Server 终端按 **Ctrl+C**。运行日志以 JSONL 格式保存在 `client/execution_data/`，完整记录每一步的输入画面、模型思考、键鼠动作及耗时信息，方便后续回看、分析与调试；但长时间运行会累积较大的日志文件，若不需要可直接删除。
+- **停止与日志：** 停止 Client 后 Server 仍会保持就绪，方便直接开启下一次测试；需释放显存时在 Server 终端按 **Ctrl+C**。默认在 `client/execution_data/flight/`（容器 `/logs/flight/`）自动保留运行事件、完整模型响应、逐片动作与截图，并按数量/24小时规则清理；见[日志与故障回溯](client/docs/LOGGING.zh-CN.md)。
 
 </details>
 

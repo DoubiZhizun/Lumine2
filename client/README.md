@@ -14,17 +14,18 @@ export LUMINE_DEPLOY_ENV=/absolute/private/client-deploy.env
 client/scripts/client.sh build
 client/scripts/client.sh probe
 # Inspect the console and focus the intended virtual-display window first.
-client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn \
-  --execution-data-path /logs/run-001.jsonl
+client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn
 client/scripts/client.sh stop
 client/scripts/client.sh remove
 ```
 
 `probe` checks DNS, `/health`, the POST-only chat route and 1920×1080 virtual capture without model reset, inference or input. Start performs the existing server `/reset` as part of a new evaluation session; use a dedicated idle server session. QMP has **manual focus only**: `--target-ready` confirms your visual inspection, and cannot detect later guest focus changes. Stop the client before console input. `--process-name` is available only for the Windows backend; game config process names are not used for QMP focus.
 
-Normal exit, errors and SIGINT/TERM release controlled keys/buttons. A private atomic held-input ledger in `control/` lets reconnect release only client-held inputs, without sending unrelated hotkey releases. SIGKILL or a broken QMP connection cannot guarantee key-up: stop the old process, run `client/scripts/client.sh release`, then inspect the console before reconnecting. The sole-client advisory lock prevents two cooperating clients; it does not arbitrate noVNC or other QMP users. Building/stopping/removing the client never manages the Windows container. QMP frames are temporary; QMP evaluation logs omit image frames unless `--record-frames` is explicitly enabled. No GPU capture backend is delivered in phase 1. See [QEMU](../deploy/qemu/README.md) and [game transfer](../deploy/qemu/GAME-TRANSFER.md).
+Normal exit, errors and SIGINT/TERM release controlled keys/buttons. A private atomic held-input ledger in `control/` lets reconnect release only client-held inputs, without sending unrelated hotkey releases. SIGKILL or a broken QMP connection cannot guarantee key-up: stop the old process, run `client/scripts/client.sh release`, then inspect the console before reconnecting. The sole-client advisory lock prevents two cooperating clients; it does not arbitrate noVNC or other QMP users. Building/stopping/removing the client never manages the Windows container. QMP temporary frames are removed at exit. The flight recorder keeps up to 3,000 native-resolution JPEGs, 108,000 per-slice actions and 24 hours of runtime events; see [logging and incident review](docs/LOGGING.md). No GPU capture backend is delivered in phase 1. See [QEMU](../deploy/qemu/README.md) and [game transfer](../deploy/qemu/GAME-TRANSFER.md).
 
 QMP fresh capture and inference now overlap action execution with an absolute-deadline input clock; [configuration](docs/CONFIGURATION.md#linux-qemu) explains capture latency and timing fields. QMP relative movement and clicks use one relative mouse, avoiding the absolute tablet's stale-coordinate snapback. The prior mode is restored on exit; the explicit recovery command also recovers it after a killed owner. See [configuration](docs/CONFIGURATION.md#linux-qemu) and the optional [local SPICE window](../deploy/qemu/README.md#native-local-console).
+
+The default [flight recorder](docs/LOGGING.md) retains runtime events, per-slice actions, full model replies and screenshots in a private container volume. Actions and screenshots use count retention only; runtime events expire after 24 hours. Inspect counts with `client/scripts/client.sh logs summary`.
 
 ## Native Windows workflow
 
@@ -77,11 +78,10 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
   --game "cyberpunk_2077_en" `
   --instruction "Progress through the main storyline" `
   --start-delay 5 `
-  --max-steps 0 `
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+  --max-steps 0
 ```
 
-Match the API port to Server in step 2. `--start-delay 5` waits five seconds before control begins; `--max-steps 0` runs until you stop it manually. `--execution-data-path` selects the log file. Use a new filename for each test; reusing one appends records.
+Match the API port to Server in step 2. `--start-delay 5` waits five seconds before control begins; `--max-steps 0` runs until you stop it manually. Logs use automatic retention by default. `--execution-data-path` enables an additional legacy JSONL export outside automatic retention.
 
 **Ready when:** the terminal shows the task and server configuration, and the game starts executing actions.
 
@@ -99,7 +99,7 @@ For a separate Linux server, replace `MODEL_API_URL` in the example with `http:/
 | Understand Reasoning / Instant or add a game | [Modes](docs/CONFIGURATION.md#modes) · [Prompts](docs/CONFIGURATION.md#prompts) |
 | Inspect focus handling, retries and logs | [Runtime notes](docs/INSTALL.md#step-4) · [Logs](docs/INSTALL.md#step-5) |
 
-The client reads the operating mode from the server; no extra mode flag is needed. Logs default to `execution_data/` when run from `client/`.
+The client reads the operating mode from the server; no extra mode flag is needed. Logs default to `execution_data/flight/` when run from `client/` (`/logs/flight/` in Docker).
 
 ## 3. Source Map
 
@@ -114,7 +114,7 @@ client/
 │   ├── cli.py                Arguments, prompt assembly, placeholder replacement and startup
 │   ├── paths.py              Configuration and resource paths
 │   ├── config.py             Read, validate and apply config.json
-│   ├── step_log.py           Asynchronous JSONL logging
+│   ├── step_log.py           Asynchronous step records and optional JSONL export
 │   ├── model/
 │   │   ├── client.py         HTTP, server validation, history cache and connection cleanup
 │   │   ├── inference.py      Frame encoding, single-step inference, results and interruptions

@@ -124,9 +124,11 @@ def cancelled_record(model_client, observation_index, metadata, *, cancelled):
     """Log an interrupted request without borrowing timing from an older request."""
     record = dict(metadata)
     transport = getattr(model_client, "last_request_timing", None)
+    queued_at = metadata.get("request_queued_at_unix")
     if (not cancelled and isinstance(transport, dict)
+            and queued_at is not None
             and transport.get("request_started_at_unix", float("-inf"))
-            >= metadata["request_queued_at_unix"]):
+            >= queued_at):
         record.update(transport)
     record.update(observation_index=observation_index, action_status="cancelled",
                   inference_status="cancelled", processed_frame=None, raw_output=None,

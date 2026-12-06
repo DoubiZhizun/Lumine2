@@ -17,7 +17,8 @@ COPY --chown=10001:10001 pyproject.toml README.md LICENSE config.json install.ps
 COPY --chown=10001:10001 lumine2_client ./lumine2_client
 COPY --chown=10001:10001 prompts ./prompts
 COPY --chown=10001:10001 tests ./tests
-RUN pip install --no-deps --no-build-isolation . && pip check
+RUN pip install --no-deps --no-build-isolation . && pip check \
+    && mkdir -p /logs && chown 10001:10001 /logs && chmod 700 /logs
 COPY --chown=10001:10001 --chmod=755 scripts/throughput_probe.py scripts/analyze_throughput.py scripts/qmp_cost_probe.py ./scripts/
 USER 10001:10001
 STOPSIGNAL SIGTERM

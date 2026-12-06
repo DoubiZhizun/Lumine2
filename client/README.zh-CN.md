@@ -16,17 +16,18 @@ export LUMINE_DEPLOY_ENV=/absolute/private/client-deploy.env
 client/scripts/client.sh build
 client/scripts/client.sh probe
 # 先在控制台确认目标虚拟显示窗口位于前台。
-client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn \
-  --execution-data-path /logs/run-001.jsonl
+client/scripts/client.sh start --backend qmp --target-ready --game genshin_impact_cn
 client/scripts/client.sh stop
 client/scripts/client.sh remove
 ```
 
 `probe` 从容器内检查 DNS、`/health`、chat 路由与 1920×1080 虚拟屏截图，不 reset、不推理、不输入。正式 start 按原协议 `/reset` 新评测会话；应使用空闲的独立模型会话。QMP **只支持手工焦点确认**：`--target-ready` 表示操作者已检查画面，不能自动检测后续焦点变化。人工操作前停止 client；`--process-name` 仅供 Windows 后端使用，QMP 不使用 game config 中的进程名来获取焦点。
 
-正常退出、异常和 SIGINT/TERM 均释放受控按键/按钮。`control/` 中的私有原子状态文件仅记录 client 当前按住的输入，重连时只清理这些输入，避免无关快捷键的 key-up 副作用。SIGKILL 或 QMP 断连不能保证 key-up：停止旧进程后运行 `client/scripts/client.sh release`，检查控制台再重连。单 client 建议锁防止两个配合的 client 同时输入，不仲裁 noVNC 或其他 QMP 使用者。构建、停止或删除 client 均不管理 Windows 容器。QMP 临时帧退出时清理，评测日志默认不保存图像；只有显式 `--record-frames` 才保存。本阶段不交付独显采集后端。见 [QEMU 部署](../deploy/qemu/README.zh-CN.md)与[游戏复制](../deploy/qemu/GAME-TRANSFER.zh-CN.md)。
+正常退出、异常和 SIGINT/TERM 均释放受控按键/按钮。`control/` 中的私有原子状态文件仅记录 client 当前按住的输入，重连时只清理这些输入，避免无关快捷键的 key-up 副作用。SIGKILL 或 QMP 断连不能保证 key-up：停止旧进程后运行 `client/scripts/client.sh release`，检查控制台再重连。单 client 建议锁防止两个配合的 client 同时输入，不仲裁 noVNC 或其他 QMP 使用者。构建、停止或删除 client 均不管理 Windows 容器。QMP 临时帧退出时清理；默认另存最近 3,000 张原分辨率 JPEG，逐片动作最多 108,000 条，运行事件保留 24 小时，规则见[日志与故障回溯](docs/LOGGING.zh-CN.md)。本阶段不交付独显采集后端。见 [QEMU 部署](../deploy/qemu/README.zh-CN.md)与[游戏复制](../deploy/qemu/GAME-TRANSFER.zh-CN.md)。
 
 QMP新截图与推理现和动作执行并行，并按绝对截止时间投递动作，[配置](docs/CONFIGURATION.zh-CN.md#linux-qemu)说明采集延迟与计时字段。相对移动与点击统一使用相对鼠标，避免绝对Tablet旧坐标导致点击回弹；退出时恢复原模式，强杀后显式恢复命令也会恢复该模式。见[配置](docs/CONFIGURATION.zh-CN.md#linux-qemu)及可选[本机SPICE窗口](../deploy/qemu/README.zh-CN.md#native-local-console)。
+
+默认开启的[日志与故障回溯](docs/LOGGING.zh-CN.md)将运行事件、逐片动作、完整模型响应和截图保存在容器数据卷；动作与截图仅按数量清理，运行事件保留24小时。查看摘要用 `client/scripts/client.sh logs summary`。
 
 ## 原生 Windows 流程
 
@@ -77,11 +78,10 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
   --game "cyberpunk_2077_cn" `
   --instruction "推进游戏主线剧情" `
   --start-delay 5 `
-  --max-steps 0 `
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+  --max-steps 0
 ```
 
-API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒后开始控制，`--max-steps 0` 表示持续运行直到手动停止。`--execution-data-path` 指定本次日志文件；每次测试建议更换文件名，使用同名文件会追加记录。
+API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒后开始控制，`--max-steps 0` 表示持续运行直到手动停止。日志默认自动保留和清理。`--execution-data-path` 仅用于额外的兼容 JSONL 导出，不受自动清理管理。
 
 **完成标志：** 终端显示任务与服务配置，游戏开始执行动作。
 
@@ -99,7 +99,7 @@ API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒�
 | 理解 Reasoning / Instant 模式，添加游戏 | [模式说明](docs/CONFIGURATION.zh-CN.md#modes) · [提示词](docs/CONFIGURATION.zh-CN.md#prompts) |
 | 查看失焦处理、重试与日志 | [运行备注](docs/INSTALL.zh-CN.md#step-4) · [日志](docs/INSTALL.zh-CN.md#step-5) |
 
-客户端从服务端读取运行模式，无需额外传入模式参数。从 `client/` 启动时，日志默认保存在 `execution_data/`。
+客户端从服务端读取运行模式，无需额外传入模式参数。从 `client/` 启动时，日志默认保存在 `execution_data/flight/`（容器 `/logs/flight/`）。
 
 ## 3. 代码导航
 
@@ -114,7 +114,7 @@ client/
 │   ├── cli.py            命令行参数、提示词加载与占位符替换、启动流程
 │   ├── paths.py          配置与资源定位
 │   ├── config.py         读取、校验并应用 config.json
-│   ├── step_log.py       异步 JSONL 日志
+│   ├── step_log.py       异步步骤记录与可选 JSONL 导出
 │   ├── model/
 │   │   ├── client.py     HTTP 请求、服务配置校验、历史上下文缓存与连接清理
 │   │   ├── inference.py  截图编码、单步推理、推理结果和中断记录

@@ -131,7 +131,12 @@ class GeneralGameEnv(gym.Env):
         try:
             self._init_capture()
         except BaseException:
-            self.close()
+            try:
+                self.close()
+            except BaseException as cleanup_error:
+                from lumine2_client.runtime_log import emit, exception_details
+                emit(getattr(self, 'diagnostics', None), 'cleanup_failed', phase='capture_init',
+                     error=exception_details(cleanup_error))
             raise
 
     def _check_stop(self):
@@ -405,7 +410,15 @@ class GeneralGameEnv(gym.Env):
         finally:
             self._executing_realtime = False
             if not retain_inputs:
-                self._execute_no_op_action()
+                primary = sys.exc_info()[1]
+                try:
+                    self._execute_no_op_action()
+                except BaseException as cleanup_error:
+                    from lumine2_client.runtime_log import emit, exception_details
+                    emit(getattr(self, 'diagnostics', None), 'cleanup_failed', phase='action_release',
+                         error=exception_details(cleanup_error))
+                    if primary is None:
+                        raise
 
     def _set_key(self, key, pressed):
         if key in MOUSE_BUTTON_MAPPING:
@@ -422,6 +435,27 @@ class GeneralGameEnv(gym.Env):
             self._assert_game_focus()
 
     def _execute_one_step(self, action):
+        diagnostics = getattr(self, 'diagnostics', None)
+        if diagnostics is None:
+            return self._execute_one_step_unlogged(action)
+        from lumine2_client.runtime_log import exception_details
+        index = getattr(self, '_log_slice_index', 0)
+        self._log_slice_index = index + 1
+        started_at, started = time.time(), time.monotonic()
+        error = None
+        try:
+            return self._execute_one_step_unlogged(action)
+        except BaseException as exc:
+            error = exception_details(exc)
+            raise
+        finally:
+            diagnostics.action(observation_index=getattr(self, '_log_observation_index', None),
+                               slice_index=index, requested_action=action,
+                               started_at_unix=started_at, duration_ms=(time.monotonic() - started) * 1000,
+                               status='interrupted' if error else 'completed', error=error,
+                               held_inputs=sorted(self.active_keys))
+
+    def _execute_one_step_unlogged(self, action):
         self._check_realtime_input()
         mouse, keys = action
         if (len(mouse) != 3 or any(isinstance(value, bool) or not isinstance(value, Integral)
