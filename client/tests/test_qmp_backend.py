@@ -196,7 +196,8 @@ class BackendTests(unittest.TestCase):
             return {'running':True}
         env.qmp.call.side_effect=transport
         frames=[np.full((1080,1920,3),n,dtype=np.uint8) for n in (21,42)]
-        with patch('lumine2_client.env.qmp_env.cv2.imread',side_effect=frames):
+        with patch.object(Path, 'read_bytes', return_value=b'native-ppm'), \
+                patch('lumine2_client.env.qmp_env.cv2.imdecode',side_effect=frames):
             first,one=env.observe();second,two=env.observe()
         self.assertEqual((int(first[0,0,0]),int(second[0,0,0])),(21,42))
         self.assertGreater(two['observation_frame_id'],one['observation_frame_id'])
@@ -204,9 +205,23 @@ class BackendTests(unittest.TestCase):
         self.assertGreaterEqual(two['observation_capture_duration_ms'],20)
         self.assertLess(two['observation_age_ms'],env.max_frame_age_seconds*1000)
 
+    def test_capture_reuses_exact_native_ppm_bytes(self):
+        env=self.capture_env()
+        import tempfile
+        raw=b'P6\n1920 1080\n255\n'+b'\x01\x02\x03'*(1920*1080)
+        with tempfile.TemporaryDirectory() as directory:
+            env._local_frame=Path(directory)/'capture.ppm'
+            env._local_frame.write_bytes(raw)
+            frame,metadata=env.observe()
+        self.assertEqual(frame.shape,(1080,1920,3))
+        self.assertEqual(frame[0,0].tolist(),[3,2,1])
+        self.assertEqual(env.native_screenshot(),raw)
+        self.assertGreater(metadata['capture_id'],0)
+
     def test_capture_failure_cannot_fall_back_to_cached_frame(self):
         env=self.capture_env()
-        with patch('lumine2_client.env.qmp_env.cv2.imread',return_value=None):
+        with patch.object(Path, 'read_bytes', return_value=b'native-ppm'), \
+                patch('lumine2_client.env.qmp_env.cv2.imdecode',return_value=None):
             with self.assertRaisesRegex(RuntimeError,'1920x1080'):env.observe()
         self.assertTrue(env.capture_closed.is_set())
         self.assertEqual(env.frame_num,1)
@@ -216,7 +231,8 @@ class BackendTests(unittest.TestCase):
         env=self.capture_env()
         def transport(command,args=None):env.stop_event.set();return {}
         env.qmp.call.side_effect=transport
-        with patch('lumine2_client.env.qmp_env.cv2.imread',return_value=env.frame_buffer):
+        with patch.object(Path, 'read_bytes', return_value=b'native-ppm'), \
+                patch('lumine2_client.env.qmp_env.cv2.imdecode',return_value=env.frame_buffer):
             with self.assertRaises(KeyboardInterrupt):env.observe()
         self.assertEqual(env.frame_num,1)
 

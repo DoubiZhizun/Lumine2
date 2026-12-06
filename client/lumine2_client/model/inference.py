@@ -11,6 +11,7 @@ import numpy as np
 import requests
 
 from lumine2_client.model.action_protocol import empty_action_batch
+from lumine2_client.model.client import ModelReplyError
 
 
 def error_details(exc, phase):
@@ -49,7 +50,7 @@ def error_details(exc, phase):
 
 
 def infer_action(model_client, frame, instruction, system_message,
-                 observation_index, process_frame, parse_output):
+                 observation_index, process_frame, parse_output, *, planner=None, observation_metadata=None):
     """Return an action and its log record; only the caller writes the log."""
     started = time.perf_counter()
     record = {"observation_index": observation_index, "instruction": instruction,
@@ -63,11 +64,51 @@ def infer_action(model_client, frame, instruction, system_message,
         record["processed_frame"] = processed
         content = ([{"type": "image_url", "image_url": f"data:image/jpeg;base64,{processed}"}]
                    if processed else [])
+        plan = None
+        external_thought = None
+        if planner is not None:
+            if processed:
+                planner.observe(processed, observation_index,
+                                captured_at=(observation_metadata or {}).get("observation_captured_at_unix"))
+            plan = planner.snapshot(observation_index)
+            record["planner"] = plan
+            if plan is None:
+                record.update(inference_status="actor_paused", inference_latency_ms=0,
+                              thought="", action_string=[], reasoning_emitted=False,
+                              inference_finished_monotonic=time.perf_counter(), inference_finished_at_unix=time.time())
+                return "", [], record
+            from lumine2_client.planner.learning import GOAL_MARKER, FOLLOW_INSTRUCTIONS
+            if planner.config.actor_instruction_mode=='thought_prefix':
+                system_message = {**system_message, 'content':system_message['content'].replace(GOAL_MARKER, FOLLOW_INSTRUCTIONS)}
+                if plan['inject']:
+                    external_thought = {'id':f"{plan['run_id']}:{plan['plan_version']}:{observation_index}",
+                                        'text':plan['text']}
+                    record['external_thought_sent'] = dict(external_thought)
+            elif planner.config.actor_instruction_mode=='system_goal':
+                base = system_message['content']
+                if GOAL_MARKER not in base:
+                    raise ValueError('Planner system prompt is missing its goal marker')
+                system_message = {**system_message, 'content': base.replace(GOAL_MARKER, plan['text'] or FOLLOW_INSTRUCTIONS)}
+            else:
+                system_message = {**system_message, 'content': system_message['content'].replace(
+                    GOAL_MARKER, '执行最新有效的外部短计划；新计划取代旧计划。')}
+            record['system_message'] = copy.deepcopy(system_message)
+            record['actor_instruction_mode'] = planner.config.actor_instruction_mode
+            if plan["inject"] and planner.config.actor_instruction_mode=='user_plan':
+                content.insert(0, {"type": "text", "text":
+                    f"当前有效计划 v{plan['plan_version']}（替代此前计划）：{plan['text']}"})
         phase = "request"
         record.update(request_started_at_unix=time.time(),
                       request_started_monotonic=time.perf_counter())
         try:
-            output = model_client.complete([system_message, {"role": "user", "content": content}], observation_index=observation_index)
+            options = {'observation_index': observation_index}
+            if external_thought is not None: options['external_thought'] = external_thought
+            output = model_client.complete([system_message, {"role": "user", "content": content}], **options)
+            if planner is not None:
+                planner.actor_reply()
+                # complete() has verified the native receipt. Hint delivery
+                # is independent of whether the generated action parses.
+                if plan['inject']: planner.injected(plan, observation_index)
         finally:
             # Stamp in the worker, before history parsing or coordinator waits.
             record.update(response_received_at_unix=time.time(),
@@ -82,15 +123,31 @@ def infer_action(model_client, frame, instruction, system_message,
                         record[key] = value
         record["raw_output"] = output
         phase = "history"
-        record["mode"] = getattr(model_client, "mode", None)
-        context = getattr(model_client, "last_reasoning_context", None)
-        if isinstance(context, dict):
-            record["system_message"] = copy.deepcopy(system_message)
-            record["reasoning_context"] = {key: value for key, value in context.items() if key != "history"}
-            record["reasoning_history"] = [_history_result(pair, parse_output) for pair in context["history"]]
+        try:
+            record["mode"] = getattr(model_client, "mode", None)
+            record['external_thought_receipt'] = getattr(model_client, 'last_external_thought', None)
+            record['decoder_policy'] = getattr(model_client, 'last_decoder_policy', None)
+            context = getattr(model_client, "last_reasoning_context", None)
+            if isinstance(context, dict):
+                record["system_message"] = copy.deepcopy(system_message)
+                record["reasoning_context"] = {key: value for key, value in context.items() if key != "history"}
+                record["reasoning_history"] = [_history_result(pair, parse_output) for pair in context["history"]]
+        except Exception:
+            record['history_recording_failed'] = True
         phase = "parse"
         thought, action = parse_output(output)
+        if planner is not None:
+            if thought and (planner.config.actor_mode=='instant' or
+                            planner.config.actor_mode=='external' and external_thought is None):
+                raise ValueError("Action-only actor returned reasoning")
+            if not planner.current(plan):
+                action = []
+                record["planner_result_discarded"] = True
     except Exception as exc:
+        if isinstance(exc, ModelReplyError):
+            phase = 'parse'
+        if planner is not None and phase=='request':
+            planner.fault('actor_connection_failed', {'error_type': type(exc).__name__, 'origin':'inference_request'})
         thought, action = "", empty_action_batch()
         record.update(error=str(exc), error_phase=phase, fallback="empty_action",
                       **error_details(exc, phase))
@@ -100,6 +157,7 @@ def infer_action(model_client, frame, instruction, system_message,
     latency_start = record.get("request_started_monotonic", started)
     latency_end = record.get("response_received_monotonic", finished)
     emitted = bool(thought)
+    record['reasoning_source'] = 'external_planner' if external_thought else 'actor' if emitted else None
     record.update(thought=thought, action_string=action,
                   inference_status="error" if "error" in record else "completed",
                   inference_latency_ms=(latency_end - latency_start) * 1000,
@@ -151,6 +209,8 @@ def _history_result(pair, parse_output):
     record = {"observation_index": user.get("observation_index"),
               "user_text": user_text, "raw_output": raw_output,
               "thought": thought, "action_string": action}
+    if user.get('_external_thought'):
+        record['external_thought'] = dict(user['_external_thought'])
     if not isinstance(user.get("observation_index"), int):
         image = next((part["image_url"] for part in content if part.get("type") == "image_url"), None)
         if image is None:

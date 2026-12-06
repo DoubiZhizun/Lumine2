@@ -3,7 +3,7 @@
 import argparse
 import os
 import sys
-from contextlib import nullcontext
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from lumine2_client.model.action_protocol import ACTION_FPS, OBS_FPS
 from lumine2_client.model.interruptible import InterruptibleModel
 from lumine2_client.runtime_log import RuntimeLog, emit, exception_details
 from lumine2_client.paths import PROMPT_ROOT
+from lumine2_client.step_log import best_effort_output
 
 
 def parse_args(argv=None):
@@ -25,7 +26,7 @@ def parse_args(argv=None):
     parser.add_argument("--guest-frame-dir", default=os.environ.get("QEMU_GUEST_FRAME_DIR", "/frames"))
     parser.add_argument("--target-ready", action="store_true",
                         help="Confirm you inspected the virtual console and the intended window is foreground; manual focus only")
-    parser.add_argument("--record-frames", action="store_true", help="Also embed processed frames in step data; native-resolution JPEG screenshots are always retained separately")
+    parser.add_argument("--record-frames", action="store_true", help="Also embed processed frames in step data; native screenshots are recorded separately on a best-effort basis")
     parser.add_argument("--release-inputs", action="store_true", help="Clear recorded held QMP keys/buttons after stopping the sole client")
     parser.add_argument("--probe", action="store_true", help="Check container DNS, model health/protocol and screenshot without reset or input")
     parser.add_argument("--instruction",
@@ -42,6 +43,8 @@ def parse_args(argv=None):
     parser.add_argument("--execution-data-path", type=Path, help="Optional additional append-only JSONL export, outside automatic retention")
     parser.add_argument("--config", type=Path,
                         help=f"JSON config file (default: {CONFIG_PATH.name} in the client directory)")
+    parser.add_argument("--planner-config", type=Path, help="Opt in to the DeepSeek decision assistant using this public JSON configuration")
+    parser.add_argument("--planner-scope", help="Stable game/account/save identifier; required with --planner-config")
     args = parser.parse_args(argv)
     if args.process_name is not None:
         args.process_name = args.process_name.strip()
@@ -53,6 +56,8 @@ def parse_args(argv=None):
         parser.error("--start-delay must be finite and >= 0")
     if args.monitor_index < 1 or args.max_steps < 0:
         parser.error("--monitor-index must be >= 1 and --max-steps must be >= 0")
+    if args.planner_config and not args.planner_scope:
+        parser.error("--planner-config requires --planner-scope")
     return args
 
 
@@ -139,6 +144,12 @@ def run_evaluation(run_loop, argv=None):
     games = list_games()
     select_game(args, games)
     apply_config(args, games)
+    planner_config = None
+    if args.planner_config:
+        from lumine2_client.planner.config import PlannerConfig
+        planner_config = PlannerConfig.load(args.planner_config)
+        if not os.environ.get('DEEPSEEK_API_KEY') or len(os.environ.get('LUMINE_PLANNER_TOKEN', '')) < 24:
+            raise ValueError('Dual-model mode requires DEEPSEEK_API_KEY and LUMINE_PLANNER_TOKEN (>=24 characters); nothing was started')
     print(f"Instruction: {args.instruction}", flush=True)
     print(f"Keys released at batch handoff: {', '.join(sorted(args.handoff_release_keys)) or '(none)'}", flush=True)
     from lumine2_client.model.client import make_model_client
@@ -146,7 +157,6 @@ def run_evaluation(run_loop, argv=None):
         Path(os.environ.get("LUMINE_LOG_ROOT", "execution_data")) /
         f"general_game_async_{datetime.now():%Y%m%d_%H%M%S_%f}.jsonl"
     )
-    save_path.parent.mkdir(parents=True, exist_ok=True)
     if args.execution_data_path is not None:
         print(f"Additional JSONL export (outside managed retention): {save_path.resolve()}", flush=True)
     print("Stop with Ctrl+C/SIGTERM" + (" or Ctrl+F12." if args.backend == "windows" else ". Stop before manual control; QMP cannot detect focus changes."), flush=True)
@@ -155,13 +165,21 @@ def run_evaluation(run_loop, argv=None):
     try:
         with RuntimeLog(recorder_root) as runtime:
             args.runtime_log = runtime
-            with StopController() as stop, make_model_client() as client:
+            with StopController() as stop, make_model_client() as client, ExitStack() as services:
+                client.force_action_only = planner_config is not None and planner_config.actor_mode=='instant'
+                client.allow_self_thinking = not (planner_config is not None and planner_config.actor_mode=='external')
+                client.require_external_thought = planner_config is not None and planner_config.actor_instruction_mode=='thought_prefix'
                 runtime.emit('startup_phase', phase='model_config')
                 server_config = stop.call(client.check_server_config, log_path=None)
+                if planner_config is not None and planner_config.actor_mode in {'adaptive','external'} and not server_config['reasoning']:
+                    raise RuntimeError('Adaptive planner actor requires a reasoning-enabled server')
                 runtime.emit('server_config', config=server_config)
                 prompt = load_prompt(args.game, client.mode)
+                from lumine2_client.planner.learning import GOAL_MARKER
+                if planner_config is not None: client.timeout = min(client.timeout, planner_config.actor_stall_timeout_seconds)
                 system_prompt = build_system_prompt(
-                    prompt, args.instruction, server_config.get("reasoning_history_rounds"))
+                    prompt, (GOAL_MARKER
+                             if planner_config is not None else args.instruction), server_config.get("reasoning_history_rounds"))
                 model = InterruptibleModel(client, stop)
                 # Reset before the countdown so server setup cannot consume switch time.
                 runtime.emit('startup_phase', phase='model_reset')
@@ -186,7 +204,23 @@ def run_evaluation(run_loop, argv=None):
                     game = GeneralGameEnv(process_name=args.process_name, **env_options)
                 game.diagnostics = runtime
                 try:
-                    with save_path.open("a", encoding="utf-8") if args.execution_data_path is not None else nullcontext(None) as fout:
+                    if planner_config is not None:
+                        import hashlib
+                        from lumine2_client.planner.harness import PlannerHarness
+                        from lumine2_client.planner.provider import DeepSeekProvider
+                        scope_dir = hashlib.sha256(args.planner_scope.encode()).hexdigest()[:16]
+                        planner = PlannerHarness(planner_config, recorder_root.parent / 'planner' / scope_dir,
+                                  scope=args.planner_scope, goal=args.instruction,
+                                  provider=DeepSeekProvider(planner_config, os.environ['DEEPSEEK_API_KEY']),
+                                  actor_session_id=runtime.session_id, api_token=os.environ['LUMINE_PLANNER_TOKEN'],
+                                  actor_profile={'model': client.model, 'backend': args.backend,
+                                                 'server': server_config, 'resolution': '720p'},
+                                  actor_probe=client.probe_alive,
+                                  fault_token=os.environ.get('LUMINE_EVENT_TOKEN'))
+                        services.callback(planner.close)
+                        args.planner = planner.start()
+                        print(f'Planner interface on port {planner.http.server.server_port}; scope {args.planner_scope}.', flush=True)
+                    with best_effort_output(args.execution_data_path) as fout:
                         run_loop(game, model, args, fout, system_prompt=system_prompt)
                 finally:
                     primary = sys.exc_info()[1]

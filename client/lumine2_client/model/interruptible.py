@@ -25,6 +25,14 @@ class InterruptibleModel:
         return self.client.last_reasoning_context
 
     @property
+    def last_external_thought(self):
+        return getattr(self.client, 'last_external_thought', None)
+
+    @property
+    def last_decoder_policy(self):
+        return getattr(self.client, 'last_decoder_policy', None)
+
+    @property
     def last_request_timing(self):
         return getattr(self.client, "last_request_timing", None)
 

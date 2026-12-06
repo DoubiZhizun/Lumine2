@@ -1,0 +1,13 @@
+{
+  "key": "lumine.runtime.fault",
+  "version": 1,
+  "description": "Opt-in Lumine2 actor/planner fault with a private evidence outbox",
+  "scope_fields": ["host_id", "component"],
+  "required_subject_fields": ["host_id", "component"],
+  "default_priority": 60,
+  "max_batch_events": 10,
+  "max_continuations": 2,
+  "terminal_cooldown_seconds": 1800,
+  "codex_profile": "automation",
+  "prompt": "Diagnose this Lumine2 fault read-only using the exact run_id and actor_session_id. Recheck latest operation_intent before acting: the user may have stopped or superseded this run. Do not restart client, VM, game, alter disks, perform GPU handoff, modify secrets or send game screenshots/dialogue externally. Summarize findings through the existing operations reporting path. Recovery requires the interactive operator's current authorization."
+}

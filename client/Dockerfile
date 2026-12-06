@@ -13,7 +13,7 @@ WORKDIR /app/client
 COPY --chown=10001:10001 requirements-linux.lock ./
 RUN if [ -n "$BUILD_PROXY" ]; then export http_proxy="$BUILD_PROXY" https_proxy="$BUILD_PROXY"; fi; \
     pip install --no-cache-dir -r requirements-linux.lock
-COPY --chown=10001:10001 pyproject.toml README.md LICENSE config.json install.ps1 run.py ./
+COPY --chown=10001:10001 pyproject.toml README.md LICENSE config.json planner.example.json install.ps1 run.py ./
 COPY --chown=10001:10001 lumine2_client ./lumine2_client
 COPY --chown=10001:10001 prompts ./prompts
 COPY --chown=10001:10001 tests ./tests

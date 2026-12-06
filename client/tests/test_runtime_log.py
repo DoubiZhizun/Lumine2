@@ -77,7 +77,7 @@ class RecorderTests(unittest.TestCase):
             self.assertNotIn('private', json.dumps(rows))
             self.assertTrue(rows[-1]['error'][0]['stack'])
 
-    def test_storage_error_is_visible_and_stops_before_silent_loss(self):
+    def test_storage_error_silently_disables_recording_without_stopping(self):
         with tempfile.TemporaryDirectory() as root:
             log = RuntimeLog(root)
             with patch.object(log, '_insert', side_effect=OSError('disk full')):
@@ -85,10 +85,113 @@ class RecorderTests(unittest.TestCase):
                 limit = time.monotonic() + 2
                 while log.error is None and time.monotonic() < limit:
                     time.sleep(.01)
-                with self.assertRaisesRegex(RuntimeError, 'recorder failed'):
+                self.assertIsNotNone(log.error)
+                log.check()
+                self.assertIsNone(log.frame(np.zeros((1, 1, 3), dtype=np.uint8), observation_index=99))
+                log.action(observation_index=99)
+            log.close()
+
+    def test_slow_writer_drops_excess_frames_then_recovers(self):
+        entered, resume = threading.Event(), threading.Event()
+        with tempfile.TemporaryDirectory() as root:
+            log = RuntimeLog(root)
+            original = log._insert
+            def slow(db, table, row):
+                entered.set()
+                resume.wait(2)
+                return original(db, table, row)
+            try:
+                with patch.object(log, '_insert', side_effect=slow):
+                    log.emit('synthetic_slow_write')
+                    self.assertTrue(entered.wait(1))
+                    paths = [log.frame(None, observation_index=i, native=b'P6\n1 1\n255\n\x01\x02\x03') for i in range(20)]
+                    self.assertEqual(sum(p is not None for p in paths), 8)
+                    self.assertEqual(log.dropped['frame'], 12)
+                    self.assertIsNone(log.error)
                     log.check()
-            with self.assertRaises(RuntimeError):
+                    resume.set()
+                    deadline = time.monotonic()+2
+                    while not log.queue.empty() and time.monotonic() < deadline: time.sleep(.01)
+            finally:
+                resume.set()
                 log.close()
+            for path in filter(None, paths):
+                self.assertEqual((Path(root)/path).read_bytes(), b'P6\n1 1\n255\n\x01\x02\x03')
+
+    def test_unwritable_log_root_and_export_do_not_raise(self):
+        from lumine2_client.step_log import best_effort_output, StepLogger
+        with tempfile.TemporaryDirectory() as root:
+            blocker = Path(root)/'not-a-directory'
+            blocker.write_bytes(b'preserve')
+            with RuntimeLog(blocker/'flight') as log:
+                self.assertIsNotNone(log.error)
+                log.emit('test')
+                log.check()
+            with best_effort_output(blocker/'export.jsonl') as output:
+                self.assertIsNone(output)
+            sink = Mock()
+            sink.write.side_effect = OSError('disk full')
+            recorder = Mock()
+            writer = StepLogger(sink, recorder=recorder, console_enabled=False)
+            try:
+                writer.submit({'inference_finished_at_unix': time.time()}, 1, 0)
+                writer.submit({'inference_finished_at_unix': time.time()}, 2, 1)
+            finally: writer.close()
+            self.assertEqual(recorder.step.call_count, 2)
+            self.assertEqual(sink.write.call_count, 1)
+            writer.check()
+
+    def test_native_ppm_is_saved_without_image_encoding(self):
+        raw = b'P6\n2 1\n255\n\x01\x02\x03\x04\x05\x06'
+        with tempfile.TemporaryDirectory() as root, patch('cv2.imencode', side_effect=AssertionError('no recompression')):
+            with RuntimeLog(root, frame_limit=3) as log:
+                path = log.frame(None, observation_index=1, native=raw)
+            self.assertTrue(path.endswith('.ppm'))
+            self.assertEqual((Path(root)/path).read_bytes(), raw)
+
+    def test_actual_loop_continues_with_disabled_recorder(self):
+        class Game:
+            def __init__(self):
+                self.stop_event = threading.Event()
+                self.active_keys = set()
+                self.action_duration = 1/30
+                self.batches = 0
+            def _check_stop(self):
+                if self.stop_event.is_set(): raise KeyboardInterrupt
+            def _check_realtime_input(self): self._check_stop()
+            def _wait(self, seconds): self.stop_event.wait(seconds)
+            def _release_keys(self, keys): self.active_keys.difference_update(keys)
+            def _execute_no_op_action(self): self.active_keys.clear()
+            def reset(self): pass
+            def observe(self): return object(), {}
+            def step(self, action, **kwargs): self.batches += 1
+        def infer(model, frame, instruction, system, index, *args):
+            return '', [((0,0,0), [])]*6, {'observation_index': index,
+                'inference_finished_monotonic': time.perf_counter(), 'inference_finished_at_unix': time.time()}
+        with tempfile.TemporaryDirectory() as root:
+            log = RuntimeLog(root)
+            log.error = OSError('synthetic unavailable disk')
+            game = Game()
+            args = SimpleNamespace(backend='qmp', record_frames=False, instruction='test', max_steps=3,
+                                   handoff_release_keys=set(), runtime_log=log)
+            try:
+                with patch('lumine2_client.model.inference.infer_action', side_effect=infer):
+                    run_loop(game, SimpleNamespace(reset=lambda:None), args, None, system_prompt='test')
+                self.assertEqual(game.batches, 3)
+            finally: log.close()
+
+    def test_bad_diagnostic_history_does_not_discard_valid_action(self):
+        from lumine2_client.model.inference import infer_action
+        model = SimpleNamespace(complete=lambda *a, **kw: 'valid', last_request_timing=None,
+                                mode='reasoning', last_reasoning_context={'history': [[
+                                    {'role':'user','content':123}, {'role':'assistant','content':'bad-history'}]]})
+        def parse(text):
+            if text == 'bad-history': raise ValueError('old diagnostic reply is malformed')
+            return '', [((0,0,0), [])]*6
+        _, action, row = infer_action(model, None, 'test', {'role':'system','content':'test'}, 0, lambda _: None, parse)
+        self.assertEqual(len(action), 6)
+        self.assertTrue(row['history_recording_failed'])
+        self.assertNotIn('error', row)
 
     def test_startup_failure_is_recorded_before_environment_exists(self):
         with tempfile.TemporaryDirectory() as root:

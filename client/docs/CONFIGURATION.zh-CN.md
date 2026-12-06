@@ -18,7 +18,7 @@ API、提示词、5 FPS 观察、30 Hz 动作、六片协议、BGR 帧和 1280×
 | `--target-ready` | QMP 评测前必需的人工画面/焦点确认，不会检测客体后续失焦 |
 | `--probe` | 只读检查模型/DNS 与虚拟屏截图，不 reset、不输入 |
 | `--release-inputs` | 旧单 client 停止后释放记录为仍按住的按键与按钮 |
-| `--record-frames` | 额外内嵌预处理帧；默认已另存原分辨率 JPEG 截图 |
+| `--record-frames` | 额外内嵌预处理帧；默认已尽力另存原生截图，QMP 使用 PPM |
 | `--execution-data-path /logs/name.jsonl` | 额外兼容 JSONL 导出，不受自动清理管理；默认使用 /logs/flight |
 
 `--process-name` 与 game 进程配置仅用于 Windows 原生后端焦点，QMP 不查找或聚焦客体进程。人工操作、全屏切换、登录或 UAC 窗口前停止 client。VM 暂停、截图缺失/过期、尺寸错误或采集错误会拒绝自动动作；人工确认仍是必要前提。相对鼠标与滚轮**格数**保持原动作协议，QMP 滚轮按钮成对按下/释放，不新增第二套动作调度。

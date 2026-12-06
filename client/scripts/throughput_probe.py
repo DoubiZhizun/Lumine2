@@ -29,12 +29,18 @@ class Metrics:
         self.done = threading.Event()
         self.error = None
         self.emitted = 0
-        self.prefix.parent.mkdir(parents=True, exist_ok=True)
-        for suffix in ('.events.jsonl', '.seconds.jsonl', '.origin.json'):
-            if Path(str(self.prefix) + suffix).exists():
-                raise FileExistsError('Use a fresh metrics prefix')
-        self.events_file = Path(str(self.prefix) + '.events.jsonl').open('x', encoding='utf-8')
-        self.seconds_file = Path(str(self.prefix) + '.seconds.jsonl').open('x', encoding='utf-8')
+        self.events_file = self.seconds_file = None
+        try:
+            self.prefix.parent.mkdir(parents=True, exist_ok=True)
+            for suffix in ('.events.jsonl', '.seconds.jsonl', '.origin.json'):
+                if Path(str(self.prefix) + suffix).exists():
+                    raise FileExistsError('Use a fresh metrics prefix')
+            self.events_file = Path(str(self.prefix) + '.events.jsonl').open('x', encoding='utf-8')
+            self.seconds_file = Path(str(self.prefix) + '.seconds.jsonl').open('x', encoding='utf-8')
+        except FileExistsError:
+            raise
+        except Exception as exc:
+            self.error = exc
         self.writer = threading.Thread(target=self._write, name='throughput-writer', daemon=True)
         self.reporter = threading.Thread(target=self._report, name='throughput-seconds', daemon=True)
         self.writer.start()
@@ -50,13 +56,13 @@ class Metrics:
                     'start_utc': datetime.fromtimestamp(self.wall_origin, timezone.utc).isoformat(),
                     'duration_seconds': self.duration,
                     'window_origin': 'first successful model observation'}
-            Path(str(self.prefix) + '.origin.json').write_text(json.dumps(data), encoding='utf-8')
-        print('THROUGHPUT_START ' + json.dumps(data), flush=True)
+            try: Path(str(self.prefix) + '.origin.json').write_text(json.dumps(data), encoding='utf-8')
+            except Exception as exc: self.error = exc
+        try: print('THROUGHPUT_START ' + json.dumps(data), flush=True)
+        except Exception: pass
 
     def record(self, event, **fields):
         if self.error is not None:
-            if self.stop_controller is not None:
-                self.stop_controller.event.set()
             return
         with self.lock:
             if self.origin is None:
@@ -71,8 +77,6 @@ class Metrics:
                 self.output.put_nowait(row)
             except queue.Full:
                 self.error = RuntimeError('Throughput queue is full; measurement is incomplete')
-                if self.stop_controller is not None:
-                    self.stop_controller.event.set()
 
     def _write(self):
         last_flush = time.monotonic()
@@ -89,8 +93,6 @@ class Metrics:
                     last_flush = time.monotonic()
         except BaseException as exc:
             self.error = exc
-            if self.stop_controller is not None:
-                self.stop_controller.event.set()
 
     def _emit_seconds(self, count):
         with self.lock:
@@ -113,31 +115,30 @@ class Metrics:
                 if self.origin is None:
                     continue
                 elapsed = time.monotonic() - self.origin
-                self._emit_seconds(min(int(elapsed), int(self.duration)))
+                if self.error is None:
+                    try: self._emit_seconds(min(int(elapsed), int(self.duration)))
+                    except Exception as exc: self.error = exc
                 if elapsed >= self.duration:
                     if self.stop_controller is not None:
                         self.stop_controller.event.set()
                     return
         except BaseException as exc:
             self.error = exc
-            if self.stop_controller is not None:
-                self.stop_controller.event.set()
 
     def close(self):
         self.done.set()
         self.reporter.join(timeout=3)
         self.writer.join(timeout=10)
-        if self.writer.is_alive() or self.reporter.is_alive():
-            raise RuntimeError('Throughput writer did not finish')
         try:
             if self.origin is not None:
                 count = min(int(time.monotonic() - self.origin), int(self.duration))
                 self._emit_seconds(count)
+        except Exception:
+            pass
         finally:
-            self.events_file.close()
-            self.seconds_file.close()
-        if self.error is not None:
-            raise RuntimeError('Throughput recording failed') from self.error
+            for output in (self.events_file, self.seconds_file):
+                try: output.close()
+                except Exception: pass
 
 
 def install_hooks(metrics):

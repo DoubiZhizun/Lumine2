@@ -1,9 +1,28 @@
 """Bounded background JSONL logging; wall times use the local timezone with its UTC offset."""
 
 from datetime import datetime
+from contextlib import contextmanager
 import json
 import queue
 import threading
+
+
+@contextmanager
+def best_effort_output(path):
+    """Optional export failure must not prevent startup or mask game errors."""
+    output = None
+    try:
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            output = path.open('a', encoding='utf-8')
+    except Exception:
+        pass
+    try:
+        yield output
+    finally:
+        if output is not None:
+            try: output.close()
+            except Exception: pass
 
 
 def wall_time(timestamp):
@@ -31,8 +50,8 @@ def format_record(record, step, action_observation_index):
 class StepLogger:
     """No file/console IO runs on the coordinator or input worker.
 
-    A full queue or failed writer stops evaluation instead of silently losing
-    steps or letting an unlimited backlog of screenshots accumulate.
+    A full queue drops a record; a failed export is disabled silently. Other
+    sinks and the action loop remain independent.
     """
 
     def __init__(self, fout, *, capacity=64, close_timeout=5, console_enabled=True, record_frames=True, recorder=None):
@@ -43,6 +62,7 @@ class StepLogger:
         self.console = queue.Queue(maxsize=16)
         self.closing = threading.Event()
         self.error = None
+        self.dropped = 0
         self.close_timeout = close_timeout
         self.console_enabled = console_enabled
         self.thread = threading.Thread(target=self._write, name="evaluation-log", daemon=True)
@@ -51,17 +71,16 @@ class StepLogger:
         self.console_thread.start()
 
     def check(self):
-        if self.error is not None:
-            raise RuntimeError(f"Execution log writer failed: {self.error}") from self.error
+        return None
 
     def submit(self, record, step, action_observation_index):
-        self.check()
         if self.closing.is_set():
-            raise RuntimeError("Execution log writer is closed")
+            self.dropped += 1
+            return
         try:
             self.queue.put_nowait((record, step, action_observation_index))
-        except queue.Full as exc:
-            raise RuntimeError("Execution log queue is full; stopping before records are lost") from exc
+        except queue.Full:
+            self.dropped += 1
 
     def _write(self):
         try:
@@ -70,7 +89,12 @@ class StepLogger:
                     args = self.queue.get(timeout=0.02)
                 except queue.Empty:
                     continue
-                row = format_record(*args)
+                try:
+                    row = format_record(*args)
+                except Exception as exc:
+                    self.error = exc
+                    self.dropped += 1
+                    continue
                 if not self.record_frames:
                     def omit_frames(value):
                         if isinstance(value, dict):
@@ -80,10 +104,15 @@ class StepLogger:
                         return value
                     row = omit_frames(row)
                 if self.recorder is not None:
-                    self.recorder.step(row)
+                    try: self.recorder.step(row)
+                    except Exception as exc: self.error = exc
                 if self.fout is not None:
-                    self.fout.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    self.fout.flush()
+                    try:
+                        self.fout.write(json.dumps(row, ensure_ascii=False) + "\n")
+                        self.fout.flush()
+                    except Exception as exc:
+                        self.error = exc
+                        self.fout = None
                 if not self.console_enabled:
                     continue
                 try:
@@ -112,6 +141,3 @@ class StepLogger:
     def close(self):
         self.closing.set()
         self.thread.join(timeout=self.close_timeout)
-        if self.thread.is_alive():
-            raise RuntimeError("Execution log writer did not finish within the shutdown timeout")
-        self.check()

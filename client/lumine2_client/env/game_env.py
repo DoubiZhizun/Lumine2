@@ -431,6 +431,9 @@ class GeneralGameEnv(gym.Env):
 
     def _check_realtime_input(self):
         self._check_stop()
+        guard = getattr(self, 'control_guard', None)
+        if guard is not None:
+            guard()
         if self._executing_realtime:
             self._assert_game_focus()
 
@@ -487,6 +490,10 @@ class GeneralGameEnv(gym.Env):
             result = self.inputs.scroll(clicks=int(wheel))
             if result is False or result is None:
                 raise RuntimeError("Input mouse wheel failed")
+        receipt = getattr(self, 'batch_receipt', None)
+        if receipt is not None:
+            from lumine2_client.planner.learning import applied_slice
+            applied_slice(receipt, mouse, desired)
         # Each slice gets its own duration. Scheduler lateness must not abort
         # the batch or squeeze its remaining slices into an expired deadline.
         deadline = (started + self.action_duration

@@ -13,6 +13,7 @@ import time
 import uuid
 
 import cv2
+import numpy as np
 
 from lumine2_client.env.game_env import GeneralGameEnv
 from lumine2_client.env.qmp import QMP
@@ -234,7 +235,8 @@ class QMPGameEnv(GeneralGameEnv):
             reading = time.monotonic()
             emit(diagnostics, 'capture_phase', capture_id=capture['capture_id'], phase='read_decode',
                  qmp_ms=capture['qmp_ms'], qmp_timing=capture['qmp_timing'])
-            frame = cv2.imread(str(self._local_frame), cv2.IMREAD_COLOR)
+            raw_frame = self._local_frame.read_bytes()
+            frame = cv2.imdecode(np.frombuffer(raw_frame, dtype=np.uint8), cv2.IMREAD_COLOR)
             capture.update(read_decode_ms=(time.monotonic() - reading) * 1000,
                            shape=list(frame.shape) if frame is not None else None)
             if frame is None or frame.shape != (1080, 1920, 3):
@@ -247,6 +249,7 @@ class QMPGameEnv(GeneralGameEnv):
             capture['phase'] = 'store_frame'
             storing = time.monotonic()
             self._store_frame(frame, captured_monotonic=started, captured_at_unix=started_at)
+            self._native_frame = raw_frame
             capture['store_ms'] = (time.monotonic() - storing) * 1000
             self._capture_duration_ms = (time.monotonic() - started) * 1000
             capture.update(status='completed', phase='completed', frame_id=self.frame_num)
@@ -283,6 +286,10 @@ class QMPGameEnv(GeneralGameEnv):
         metadata['capture_id'] = self._capture_sequence
         metadata['capture_timing'] = dict(self._capture_state)
         return frame, metadata
+
+    def native_screenshot(self):
+        """Immutable bytes from the same capture; no reread or JPEG compression."""
+        return getattr(self, '_native_frame', None)
 
     def step(self, action, *, keep_inputs=None):
         # One monotonic 30-Hz clock covers all six slices, including checks,

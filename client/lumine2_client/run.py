@@ -34,7 +34,9 @@ class RetryBackoff:
         return max(0.0, self.deadline - time.perf_counter())
 
 
-def _execute_batch(game, action, timing, release_keys, next_response=None):
+def _execute_batch(game, action, timing, release_keys, next_response=None, control_guard=None):
+    from lumine2_client.planner.learning import new_receipt
+    game.batch_receipt = timing['input_receipt'] = new_receipt()
     def successor_ready():
         # While the next batch is still being inferred, release_keys (movement,
         # from config.json) stop at the boundary. Other held inputs may bridge a
@@ -66,9 +68,20 @@ def _execute_batch(game, action, timing, release_keys, next_response=None):
     timing.update(action_started_at_unix=time.time(), action_started_monotonic=time.perf_counter())
     game._log_observation_index = timing.get('observation_index')
     game._log_slice_index = 0
+    previous_guard = getattr(game, 'control_guard', None)
+    game.control_guard = control_guard
     try:
-        game.step(action, keep_inputs=successor_ready)
+        try:
+            if control_guard is not None: control_guard()
+            game.step(action, keep_inputs=successor_ready)
+        except Exception as exc:
+            from lumine2_client.planner.protocol import PlanUnavailable
+            if not isinstance(exc, PlanUnavailable): raise
+            game._execute_no_op_action()
+            timing['control_interrupted'] = True
     finally:
+        game.batch_receipt = None
+        game.control_guard = previous_guard
         timing.update(action_finished_at_unix=time.time(), action_finished_monotonic=time.perf_counter())
         if hasattr(game, '_action_clock_rebases'):
             timing['action_clock_rebases'] = game._action_clock_rebases
@@ -84,6 +97,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
 
     instruction = args.instruction
     diagnostics = getattr(args, 'runtime_log', None)
+    planner = getattr(args, 'planner', None)
 
     inference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-inference")
     action_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-action")
@@ -95,6 +109,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     records = deque()
     observations = {}
     requests = 0
+    pending_started = None
     invalid_actions = 0
     recovery_record = None
     retry = RetryBackoff()
@@ -119,10 +134,20 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         emit(diagnostics, 'observation_started', observation_index=index)
         obs, metadata = game.observe()
         if diagnostics is not None:
-            metadata['screenshot_path'] = diagnostics.frame(obs, observation_index=index)
+            try:
+                native = game.native_screenshot() if hasattr(game, 'native_screenshot') else None
+                metadata['screenshot_path'] = diagnostics.frame(obs, observation_index=index, native=native)
+            except Exception:
+                metadata['screenshot_path'] = None
         observations[index].update(metadata, request_queued_at_unix=time.time(), instruction=instruction)
         emit(diagnostics, 'observation_ready', observation_index=index, **metadata)
         return obs
+
+    def infer_current(obs, index):
+        options = ({'planner': planner, 'observation_metadata': observations[index]} if planner is not None else {})
+        return infer_action(model_client, obs, instruction,
+                            {"role": "system", "content": system_prompt},
+                            index, process_frame, parse_output, **options)
 
     def capture_and_infer(index):
         # QMP capture and HTTP share the existing inference worker. The
@@ -130,12 +155,11 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         # is captured, instead of adding capture time between action batches.
         obs = capture_observation(index)
         emit(diagnostics, 'inference_started', observation_index=index)
-        return infer_action(model_client, obs, instruction,
-                            {"role": "system", "content": system_prompt},
-                            index, process_frame, parse_output)
+        return infer_current(obs, index)
 
     def submit_observation():
-        nonlocal requests
+        nonlocal requests, pending_started
+        pending_started = time.monotonic()
         # Establish identity BEFORE capture can fail (also on native Windows).
         observations[requests] = dict(observation_started_at_unix=time.time(), instruction=instruction)
         if args.backend == "qmp":
@@ -143,11 +167,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         else:
             # Keep native Windows observation/dispatch ordering unchanged.
             obs = capture_observation(requests)
-            future = inference_executor.submit(
-                infer_action, model_client, obs,
-                instruction, {"role": "system", "content": system_prompt},
-                requests, process_frame, parse_output,
-            )
+            future = inference_executor.submit(infer_current, obs, requests)
         requests += 1
         return future
 
@@ -157,6 +177,10 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         except BaseException as exc:
             active_record.update(action_status="interrupted",
                                  action_error=f"{type(exc).__name__}: {exc}")
+            if planner is not None:
+                receipt = dict(active_timing.get('input_receipt') or {})
+                receipt['input_error'] = not isinstance(exc, KeyboardInterrupt)
+                planner.execution(active_record.get('planner'), active_record['observation_index'], 'interrupted', receipt=receipt)
             raise
         finally:
             active_record.update(active_timing)
@@ -165,10 +189,13 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             if "action_finished_monotonic" in active_timing:
                 active_record["action_finished_elapsed_ms"] = (active_timing["action_finished_monotonic"] - started) * 1000
             emit(diagnostics, 'action_finished',
-                 status='interrupted' if active_record['action_status'] == 'interrupted' else 'executed', **active_timing)
-        active_record.update(action_status="executed",
+                 status='interrupted' if active_record['action_status'] == 'interrupted' or active_timing.get('control_interrupted') else 'executed', **active_timing)
+        active_record.update(action_status="interrupted" if active_timing.get('control_interrupted') else "executed",
                              action_completed_at_unix=active_timing["action_finished_at_unix"],
                              action_completed_elapsed_ms=active_record["action_finished_elapsed_ms"])
+        if planner is not None:
+            planner.execution(active_record.get('planner'), active_record['observation_index'], active_record['action_status'],
+                              started_at=active_timing.get('action_started_at_unix'), receipt=active_timing.get('input_receipt'))
 
     def collect_response(future):
         thought, action, record = future.result()
@@ -193,6 +220,11 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         while True:
             game._check_stop()
             logger.check()
+            if planner is not None:
+                planner.check()
+                if pending is not None and not pending.done() and time.monotonic()-pending_started>planner.config.actor_stall_timeout_seconds:
+                    planner.fault('actor_worker_stalled')
+                    planner.check()
             if diagnostics is not None:
                 diagnostics.check()
             if executing is not None and executing.done():
@@ -209,6 +241,12 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                     retry.reset()
                     record["action_status"] = "queued"
                     queued = (action, record)
+                elif record.get('inference_status') == 'actor_paused' or record.get('planner_result_discarded'):
+                    # Continue sampling while paused, without model calls,
+                    # invalid-action recovery, input or a tight capture loop.
+                    invalid_actions = 0
+                    retry.deadline = time.perf_counter() + 0.2
+                    record['action_status'] = 'planner_paused'
                 else:
                     invalid_output = ("error" not in record or
                                       (record.get("error_phase") == "parse"
@@ -246,6 +284,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                         print("Repeated invalid actions; clearing model history and KV cache.", flush=True)
                         try:
                             model_client.reset_context()
+                            if planner is not None: planner.reset_injection()
                         except Exception as exc:
                             details = error_details(exc, "request")
                             attempt.update(error=str(exc), **details)
@@ -270,11 +309,17 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             if executing is None and queued is not None:
                 action, active_record = queued
                 queued = None
+                if planner is not None and not planner.current(active_record.get('planner')):
+                    active_record['action_status'] = 'planner_discarded'
+                    active_record = None
+                    flush_records()
+                    continue
                 game._check_stop()
                 active_timing = {'observation_index': active_record['observation_index']}
                 executing = action_executor.submit(
                     _execute_batch, game, action, active_timing,
-                    args.handoff_release_keys, pending)
+                    args.handoff_release_keys, pending,
+                    (lambda snapshot=active_record.get('planner'): planner.guard(snapshot)) if planner is not None else None)
                 active_record["action_status"] = "executing"
                 emit(diagnostics, 'action_started', observation_index=active_record['observation_index'])
 
@@ -291,6 +336,9 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                 # A normal late response still hands off immediately.
                 game._wait(min(0.02, retry.remaining()))
     except BaseException as exc:
+        if planner is not None and not isinstance(exc, KeyboardInterrupt):
+            try: planner.fault('actor_runtime_failed', {'error_type': type(exc).__name__})
+            except Exception: pass  # Preserve actor failure and input cleanup.
         snapshot = None
         if diagnostics is not None and hasattr(game, 'diagnostic_snapshot'):
             try:

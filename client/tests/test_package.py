@@ -9,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -19,6 +20,108 @@ from lumine2_client.model import client
 
 
 class PackageTests(unittest.TestCase):
+    def test_health_probe_reconnects_once_without_sharing_inference_session(self):
+        with client.ModelClient('http://127.0.0.1:8000/v1/chat/completions','Lumine2') as m:
+            probes=[MagicMock(),MagicMock()]
+            for p in probes:p.__enter__.return_value=p
+            probes[0].get.side_effect=client.requests.ConnectionError('closed idle connection')
+            response=SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'status':'ok'},close=lambda:None)
+            probes[1].get.return_value=response
+            with patch.object(client.requests,'Session',side_effect=probes), patch.object(m,'_request') as shared:
+                status=m.probe_alive()
+            self.assertTrue(status['recovered']);self.assertEqual(status['attempts'],2)
+            shared.assert_not_called()
+            self.assertEqual(probes[1].get.call_args.kwargs['headers'],{'Connection':'close'})
+
+    def test_unreachable_health_after_fresh_confirmation_is_a_peer_failure(self):
+        with client.ModelClient('http://127.0.0.1:8000/v1/chat/completions','Lumine2') as m:
+            probes=[MagicMock(),MagicMock()]
+            for p in probes:
+                p.__enter__.return_value=p;p.get.side_effect=client.requests.ConnectionError('peer unavailable')
+            with patch.object(client.requests,'Session',side_effect=probes), self.assertRaises(client.requests.ConnectionError) as caught:
+                m.probe_alive()
+            self.assertEqual(caught.exception.peer_probe_diagnostics['attempts'],2)
+            self.assertEqual(len(caught.exception.peer_probe_diagnostics['failures']),2)
+
+    def test_external_thought_requires_capability_and_exact_acknowledgement(self):
+        health={'reasoning':True,'force_thinking_steps':120,'action_window_frames':120,
+                'reasoning_history_rounds':15,'max_len':131072}
+        status=SimpleNamespace(raise_for_status=lambda:None,json=lambda:health)
+        instruction={'id':'run:1:0','text':'朝黄色标记前进'}
+        text='<|thought_start|>'+instruction['text']+'<|thought_end|><|action_start|>0 0 0<|action_end|>'
+        receipt={**instruction,'source':'external_planner','protocol_version':'external_thought_v1'}
+        def reply(value):return SimpleNamespace(raise_for_status=lambda:None,headers={},
+                 content=json.dumps({'choices':[{'message':{'content':text}}],**value}).encode())
+        with client.ModelClient('http://127.0.0.1:8000/v1/chat/completions','Lumine2') as m:
+            m.require_external_thought=True
+            with patch.object(m,'_request',return_value=status), self.assertRaises(RuntimeError):
+                m.check_server_config(log_path=None)
+            health.update(external_thought_supported=True,external_thought_protocol_version='external_thought_v1')
+            with patch.object(m,'_request',return_value=status), redirect_stdout(io.StringIO()):
+                m.check_server_config(log_path=None)
+            with patch.object(m,'_request',return_value=reply({})), self.assertRaises(RuntimeError):
+                m.complete([{'role':'user','content':[]}],external_thought=instruction)
+            with patch.object(m,'_request',return_value=reply({'external_thought':receipt})) as request:
+                self.assertEqual(m.complete([{'role':'user','content':[]}],external_thought=instruction),text)
+                self.assertEqual(json.loads(request.call_args.kwargs['data'])['external_thought'],instruction)
+                self.assertEqual(m.last_external_thought,receipt)
+
+    def test_external_only_actor_controls_generation_without_losing_sash_history(self):
+        health={'reasoning':True,'force_thinking_steps':120,'action_window_frames':120,
+                'reasoning_history_rounds':15,'max_len':131072,
+                'external_thought_supported':True,'external_thought_protocol_version':'external_thought_v1'}
+        status=SimpleNamespace(raise_for_status=lambda:None,json=lambda:health)
+        instruction={'id':'run:1:0','text':'朝黄标走'}
+        action='<|action_start|>0 0 0<|action_end|>'
+        policy={'action_only_effective':True,'reasoning_tokens_generated':0}
+        history={'history':[[{'role':'user','content':[]},{'role':'assistant','content':'earlier thought'}]]}
+        with client.ModelClient('http://127.0.0.1:8000/v1/chat/completions','Lumine2') as m:
+            m.allow_self_thinking=False;m.require_external_thought=True
+            with patch.object(m,'_request',return_value=status), self.assertRaises(RuntimeError):
+                m.check_server_config(log_path=None)
+            health.update(self_thinking_control_supported=True,self_thinking_control_protocol_version='self_thinking_control_v1')
+            with patch.object(m,'_request',return_value=status),redirect_stdout(io.StringIO()):
+                m.check_server_config(log_path=None)
+            for hint in (instruction,None,None):
+                text=('<|thought_start|>'+hint['text']+'<|thought_end|>' if hint else '')+action
+                body={'choices':[{'message':{'content':text}}],'decoder_policy':policy,'reasoning_context':history}
+                if hint:body['external_thought']={**hint,'source':'external_planner','protocol_version':'external_thought_v1'}
+                response=SimpleNamespace(raise_for_status=lambda:None,headers={},content=json.dumps(body).encode())
+                with patch.object(m,'_request',return_value=response) as request:
+                    self.assertEqual(m.complete([{'role':'user','content':[]}],external_thought=hint),text)
+                payload=json.loads(request.call_args.kwargs['data'])
+                self.assertIs(payload['allow_self_thinking'],False)
+                self.assertNotIn('action_only',payload)
+                self.assertTrue(payload['include_reasoning_context'])
+                self.assertEqual(m.last_reasoning_context,history)
+                self.assertEqual(m.last_decoder_policy,policy)
+                self.assertEqual(m.mode,'reasoning')
+
+    def test_external_only_actor_requires_zero_generated_reasoning_receipt(self):
+        with client.ModelClient('http://127.0.0.1:8000/v1/chat/completions','Lumine2') as m:
+            m.server_reasoning=True;m.allow_self_thinking=False
+            for policy in (None, {'action_only_effective':True,'reasoning_tokens_generated':1}):
+                body={'choices':[{'message':{'content':'<|action_start|>0 0 0<|action_end|>'}}],'decoder_policy':policy}
+                response=SimpleNamespace(raise_for_status=lambda:None,headers={},content=json.dumps(body).encode())
+                with patch.object(m,'_request',return_value=response),self.assertRaises(RuntimeError):
+                    m.complete([{'role':'user','content':[]}])
+
+    def test_optional_config_export_and_history_do_not_gate_valid_response(self):
+        with tempfile.TemporaryDirectory() as directory:
+            blocker = Path(directory)/'blocker'
+            blocker.write_bytes(b'keep')
+            health = {'reasoning':True, 'force_thinking_steps':120, 'action_window_frames':120,
+                      'reasoning_history_rounds':15, 'max_len':131072}
+            status = SimpleNamespace(raise_for_status=lambda:None, json=lambda:health)
+            text = '<|action_start|>0 0 0<|action_end|>'
+            reply = SimpleNamespace(raise_for_status=lambda:None, headers={},
+                                    content=json.dumps({'choices':[{'message':{'content':text}}]}).encode())
+            with client.ModelClient('http://127.0.0.1:8000/v1/chat/completions','Lumine2') as model:
+                with patch.object(model,'_request',side_effect=[status,reply]), redirect_stdout(io.StringIO()):
+                    model.check_server_config(log_path=blocker/'export')
+                    self.assertEqual(model.complete([{'role':'user','content':[]}]),text)
+                    self.assertIsNone(model.last_reasoning_context)
+
     def test_config_and_prompts_resolve_from_another_working_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             code = (

@@ -39,6 +39,10 @@ DEFAULT_MODEL    = "Lumine2"
 MODES = {True: "reasoning", False: "instant"}
 
 
+class ModelReplyError(ValueError):
+    """The peer replied, but its generated response is unusable; retryable."""
+
+
 def make_model_client():
     """Return a context manager that yields a ready ModelClient."""
     _load_dotenv()
@@ -66,6 +70,12 @@ class ModelClient:
         self._active_requests = 0
         self._closing = False
         self.server_reasoning = None
+        self.force_action_only = False
+        self.allow_self_thinking = True
+        self.last_decoder_policy = None
+        self.require_external_thought = False
+        self.external_thought_supported = False
+        self.last_external_thought = None
         self.last_reasoning_context = None
         self.last_request_timing = None
 
@@ -102,7 +112,7 @@ class ModelClient:
     @property
     def mode(self):
         """Evaluation mode chosen by the server, set by check_server_config()."""
-        return MODES.get(self.server_reasoning)
+        return "instant" if self.force_action_only else MODES.get(self.server_reasoning)
 
     @property
     def reasoning_history(self):
@@ -132,6 +142,23 @@ class ModelClient:
         if missing:
             raise RuntimeError(f"Server /health must expose {', '.join(missing)} in {mode} mode")
         config = {key: health[key] for key in required}
+        self.external_thought_supported = (
+            reasoning and health.get('external_thought_supported') is True and
+            health.get('external_thought_protocol_version') == 'external_thought_v1')
+        if self.require_external_thought:
+            if not self.external_thought_supported:
+                raise RuntimeError('Planner requires server external_thought_v1 support')
+            config.update(external_thought_supported=True,
+                          external_thought_protocol_version='external_thought_v1')
+        if not self.allow_self_thinking:
+            if (not reasoning or health.get('self_thinking_control_supported') is not True or
+                    health.get('self_thinking_control_protocol_version') != 'self_thinking_control_v1'):
+                raise RuntimeError('External-only actor requires self_thinking_control_v1 with SASH enabled')
+            config.update(allow_self_thinking=False, self_thinking_control_protocol_version='self_thinking_control_v1')
+        if self.force_action_only:
+            if health.get("action_only_supported") is not True or health.get("action_only_protocol_version") != "action_only_v1":
+                raise RuntimeError("Dual-model mode requires server action_only_v1 support")
+            config.update(action_only_supported=True, action_only_protocol_version="action_only_v1")
         if type(config["force_thinking_steps"]) is not int:
             raise RuntimeError("Server /health must expose integer force_thinking_steps")
         if reasoning:
@@ -148,8 +175,6 @@ class ModelClient:
               + json.dumps(config, ensure_ascii=False), flush=True)
 
         if log_path is not None:
-            config_path = Path(str(log_path) + ".server.jsonl")
-            config_path.parent.mkdir(parents=True, exist_ok=True)
             record = {
                 "timestamp": datetime.now().astimezone().isoformat(timespec="milliseconds"),
                 "api_url": self.api_url,
@@ -157,8 +182,13 @@ class ModelClient:
                 "reasoning": reasoning,
                 "server_config": config,
             }
-            with config_path.open("a", encoding="utf-8") as fout:
-                fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+            try:
+                config_path = Path(str(log_path) + ".server.jsonl")
+                config_path.parent.mkdir(parents=True, exist_ok=True)
+                with config_path.open("a", encoding="utf-8") as fout:
+                    fout.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except Exception:
+                pass
         self.server_reasoning = reasoning
         return config
 
@@ -172,27 +202,64 @@ class ModelClient:
         except requests.RequestException as exc:
             raise RuntimeError(f"Server reset failed: {exc}") from exc
 
+    def probe_alive(self):
+        """Confirm liveness using fresh, token-free connections, not inference KV."""
+        failures = []
+        for attempt in range(2):
+            try:
+                # The inference session may have an idle keep-alive connection
+                # or an active request. A probe must share neither of them.
+                with requests.Session() as probe:
+                    probe.trust_env = self._session.trust_env
+                    response = probe.get(self.api_url.replace('/v1/chat/completions', '/health'),
+                                         timeout=3, headers={'Connection':'close'})
+                    try:
+                        response.raise_for_status()
+                        if not isinstance(response.json(), dict): raise ValueError('Invalid actor health response')
+                    finally: response.close()
+                return {'attempts':attempt+1,'recovered':bool(failures),'failures':failures}
+            except (requests.RequestException, ValueError) as exc:
+                causes=[];pending=[exc];seen=set()
+                while pending and len(causes)<8:
+                    cause=pending.pop()
+                    if not isinstance(cause,BaseException) or id(cause) in seen:continue
+                    seen.add(id(cause));causes.append(type(cause).__name__)
+                    pending.extend([getattr(cause,'__cause__',None),getattr(cause,'__context__',None),
+                                    getattr(cause,'reason',None),*getattr(cause,'args',())])
+                failures.append({'error_type':type(exc).__name__,'cause_types':causes})
+                if attempt:
+                    exc.peer_probe_diagnostics={'attempts':2,'failures':failures}
+                    raise
 
-    def complete(self, messages: list, model=None, *, observation_index=None) -> str:
+
+    def complete(self, messages: list, model=None, *, observation_index=None, external_thought=None) -> str:
         from time import perf_counter, time as wall_time
 
         self.last_reasoning_context = None
         self.last_request_timing = None
+        self.last_external_thought = None
+        self.last_decoder_policy = None
         payload = {
             "model": model or self.model,
             "messages": messages,
             "max_tokens": self.max_tokens,
             "stream": False,
         }
+        if not self.allow_self_thinking:
+            payload['allow_self_thinking'] = False
+        if external_thought is not None:
+            if not self.external_thought_supported or self.force_action_only:
+                raise RuntimeError('External thought requires negotiated Adaptive Thinking support')
+            payload['external_thought'] = dict(external_thought)
         headers = {"Content-Type": "application/json"}
         if self.reasoning_history:
-            payload["include_reasoning_context"] = True
+            payload["include_reasoning_context"] = not self.force_action_only
             if observation_index is not None:
                 # The server keeps this field in its history, so logged
                 # reasoning rounds can be matched to locally saved frames.
                 payload["messages"] = [dict(message) for message in messages]
                 payload["messages"][-1]["observation_index"] = observation_index
-        else:
+        if self.force_action_only or not self.reasoning_history:
             # Instant mode: the server forces <|action_start|> and masks all
             # thought markers (action_only_v1), so replies are actions only.
             payload["action_only"] = True
@@ -232,7 +299,10 @@ class ModelClient:
                 except ValueError:
                     pass  # Diagnostic headers must not break inference.
             decode_started = perf_counter()
-            body = orjson.loads(resp.content)
+            try:
+                body = orjson.loads(resp.content)
+            except orjson.JSONDecodeError as exc:
+                raise ModelReplyError('Model API returned invalid JSON') from exc
             timing["response_json_decode_ms"] = (perf_counter() - decode_started) * 1000
             self.last_request_timing = dict(timing)
         except requests.HTTPError as exc:
@@ -245,22 +315,35 @@ class ModelClient:
         try:
             content = body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise RuntimeError(
-                f"Unexpected API response: {json.dumps(body)[:500]}"
-            ) from exc
+            raise ModelReplyError('Model API response is missing its generated message') from exc
 
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         if not isinstance(content, str) or not content.strip():
-            raise RuntimeError("Model API returned an empty message")
-        if not self.reasoning_history:
+            raise ModelReplyError("Model API returned an empty message")
+        if not self.allow_self_thinking:
+            policy = body.get('decoder_policy') or {}
+            if (policy.get('action_only_effective') is not True or
+                    policy.get('reasoning_tokens_generated') != 0):
+                raise RuntimeError('Server did not confirm that self thinking was disabled')
+            self.last_decoder_policy = dict(policy)
+        if external_thought is not None:
+            receipt = body.get('external_thought') or {}
+            if (receipt.get('id') != external_thought['id'] or
+                    receipt.get('text') != external_thought['text'].strip() or
+                    receipt.get('source') != 'external_planner' or
+                    receipt.get('protocol_version') != 'external_thought_v1' or
+                    not content.startswith('<|thought_start|>'+external_thought['text'].strip()+'<|thought_end|>')):
+                raise RuntimeError('Server did not acknowledge the supplied external thought')
+            self.last_external_thought = dict(receipt)
+        if self.force_action_only or not self.reasoning_history:
             # Instant mode: the server owns the sliding window; nothing to track here.
             return content
         # The server returns the sparse reasoning prefix it actually used, as
         # text with image_ref placeholders; images live in the observation log.
         context = body.get("reasoning_context")
         if not isinstance(context, dict) or not isinstance(context.get("history"), list):
-            raise RuntimeError("Server must return reasoning_context.history in reasoning mode")
+            return content  # Optional forensic history never gates valid actions.
         self.last_reasoning_context = context
         return content
 

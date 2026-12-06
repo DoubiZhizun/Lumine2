@@ -3,6 +3,55 @@
 status: initial desktop acceptance plus the separately scoped live-game checks below
 last_verified: 2026-12-05 (Asia/Shanghai)
 
+## 2026-12-06 — Repeated-dialogue timing correction
+
+Final production state: at19:29:22 CST, three failed inspection attempts followed by another same-skill proposal triggered `repeated_skill_failure`. The real client exited1 and both peers remained stopped, with no new inference calls; Windows stayed healthy. This demonstrates the spending/loop guard, not task completion. Do not automatically restart into the same failed inspection loop.
+
+- Before patch:32 of60 sampled active-plan requests used images predating the current plan;36 had no current-plan receipt. The planner alternated closing dialogue, inspecting tasks and reopening dialogue while actor input concentrated on F/Space. This establishes a causal-evaluation defect, not a proven missing quest item.
+- Require a post-plan image after a1s minimum and acknowledged input before that image. Hold failure-based replacements during their declared verification window. Add a3-distinct-failures/180s skill budget scoped to run/intent revision/profile; a proposal repeating the exhausted skill terminates both peers/container with nonzero exit. Other skills and urgent recovery remain possible.
+- 95 regressions:92 passed/3 skipped without pwsh; a fixture initially supplied future failure evidence and was corrected before the final passing run. Isolated repeated-skill container runs the real coordinator/harness and exits1, releases input and closes peers.
+- Live patched image manifest `4e365a445c81ceed7a72d6b28afed3744a9e1f6fc3c7b6e6467af347f9b37738`:24 active-plan request inputs show0 pre-plan images,0 missing receipts and0 minimum-delay violations;9 premature replacements were held. Authentication/chat/SSE/manual-pause API silence/resume pass. No task-completion or long-run guarantee.
+- The previous run exited1 after an actual actor ConnectionError; health later recovered before the patched launch. No Windows/remote-server restart. Preserve the stopped previous container, static source and private config; pin the patch image under its own tag. Host metadata/evidence routes remain in the workstation runbook, outside Git.
+
+## 2026-12-06 — Grounded learning and coupled-lifecycle acceptance
+
+The operator authorized implementation after reviewing training/injection differences and explicitly required either peer failing/stopping to terminate the whole client container. Keep manual/restart=no; do not alter Windows/GPU/remote-server deployment. Previous image/container/private config and all state/logs remain available.
+
+| Check | Actual result |
+|---|---|
+| Final image/source | Manifest `951af07b2107859763306304f18deed3fe5886c36f3c4b51ff1fc103500d5085`; running Python files match the workspace. Concrete system goal plus configurable Adaptive/Instant actor, Schema v3 assessments/contracts and bounded experience. |
+| Regressions | 91 tests: 88 passed/3 skipped without pwsh in the built image. Includes wrong-key attribution, acknowledged versus failed input, frame-time boundary, attempt deduplication, candidate support/refutation, context budget, startup/worker failure and manual-pause API silence. |
+| Container failure propagation | Three temporary no-network/no-VM/no-secret cases: planner transport failure, actor request failure, and repeated model pause with a shortened equivalent budget. Each runs the real coordinator/harness, releases input, closes both peers and exits1. No production disconnect or VM fault injection. |
+| API and interface | Real screenshot Schema v3 request validated; an earlier malformed JSON probe was rejected. Cookie/auth/SSE/message dedup/completion, manual pause with zero new API starts and zero held inputs, fresh-plan resume and authenticated learning endpoint pass. Both peers report ready/running. |
+| Injection/mode comparison | Same-frame fresh-context first replies for 3 goals × 2 injection styles all produced empty actions. Six-turn comparisons showed Adaptive issuing F at turn4 while Instant stayed empty on dialogue; Instant issued S for retreat while Adaptive did not. Static-frame/no-input tests cannot prove closed-loop success or a universally better mode. |
+| Final live checkpoint | 21 accepted/1 incomplete response rejected; 403 completed actor batches/10 thought emissions. Accepted DeepSeek HTTP median2524.47ms/max4637.72ms, one over4s. State/evidence healthy; optional actor frame drops occurred without stopping control. |
+| Actual learning | Backend key/slice receipts and outcome-linked attempts persisted; not-attempted/not-followed separated from actual no-effect. Candidate knowledge remains unverified until distinct positive evidence; no guarantee of calibrated visual judgment or improved long-term play. |
+| Old idle incident | Retained old-run tail contains 176 consecutive pauses over about12min, with no actor calls in the last300 observations; the planner continued inferring from fresh captures. This does not establish two hours of continuous idle. New no-plan/startup/peer failure budgets prevent indefinite one-sided operation. |
+
+Default budgets: both replies within30s, actor stall20s, continuous no-plan90s; model-pause cadence backs off to60s. Idle actor health probes consume no inference tokens. HTTP cancellation/deadlines bound detection; there is no instantaneous persistent-connection guarantee. The old profile's system-generic/user-plan/forced-action-only policy remains configurable for comparison, not the deployed default.
+
+Production remains running as requested at the checkpoint; full task progress, overnight stability and external fault wake-up are unverified. Private evidence is under the restricted workstation runtime root's `evidence/learning-20261206T184004`, routed by `learning-deploy-latest.json`. No screenshots, raw reasoning or keys are committed. Detailed lifecycle/learning semantics: [planner](../../client/docs/PLANNER.md), [中文](../../client/docs/PLANNER.zh-CN.md).
+
+## 2026-12-06 — Dual-model and silent logging live smoke
+
+Operator supplied the DeepSeek key, authorized real deployment, and requested continued operation after acceptance. The final client started at 15:39:21 CST with unlimited observations, Genshin Chinese prompts and the goal to advance the current main quest without paid/precious-item spending. Windows identity/StartedAt remained unchanged and healthy; no GPU/remote-model/viewer deployment changes. Source branch `codex/dual-model-planner` is not yet committed/pushed.
+
+| Check | Observed result |
+|---|---|
+| Final image | Manifest `sha256:5c0b5c16916c7e83d9805925b357eee9e5c6b0bb981734bc9b9034aba8190b0a`, config `e2872034d48a`; non-root client, 2 CPU/768 MiB, no capabilities, read-only root, restart=no. |
+| Built-image regressions | 74 tests: 71 passed, 3 skipped without pwsh. Temporary non-root/no-network container, no game/production log mounts. |
+| Real API compatibility | Text Schema request HTTP200/completed, 475.56 ms; real screenshot decision HTTP200/completed, 1778.53 ms. Uses Responses `deepseek-flash`, low effort, JSON Schema and local validation. |
+| Initial finite game run | 350 observations and 350 native PPM files, no missing frame references or recorded drops, exit0/non-OOM. Visually verified revival and movement; tracked quest distance 258→235 m. This does not establish quest completion. |
+| Provider validation | Earlier rounds revealed added fields, singleton memory objects and overlong plans despite Schema. Keep local rejection and evidence. Exact keys/array examples and 32-character/128-byte plans reduce those cases; no provider-wide hard guarantee. |
+| Live interface | Unauthenticated401; cookie login HttpOnly/SameSite; SSE snapshot; duplicate chat IDs use one sequence; message completes without changing the goal. Pause leaves zero held inputs; resume publishes a fresh revision/plan. |
+| Final 15:42 checkpoint | 41 accepted rounds, zero failures and one revision-related discard. Accepted HTTP median2128.72ms/max5173.07ms; 3 exceed4s. 307320 input/11367 output tokens; 24 public statements. Four seconds is a target start interval, not a completion SLA. |
+| Actor/logging checkpoint | 806 recorded observations/739 completed action batches, zero reasoning. 822 current-session native PPMs, zero missing non-null recorded references. Runtime summaries report frame drops (4 at checkpoint) while control continues; planner evidence enabled, no evidence-queue drops, functional state persistent. Concurrent snapshots are not final totals. |
+| Continuing/rollback | Leave the final dual-model client running as requested. Preserve stopped test/previous containers, predeployment image and private configuration backup; rollback preferably uses the fixed image's original single-model entry after stopping/releasing current control. Keep log/state volumes; do not restart Windows. |
+
+Private host evidence is outside Git (`evidence/dual-deploy-20261206T151659` under the restricted runtime root). No keys, screenshots or raw reasoning are committed. Host-specific access/config paths are maintained in the workstation runbook. Source docs: [planner](../../client/docs/PLANNER.md), [中文](../../client/docs/PLANNER.zh-CN.md), [logging](../../client/docs/LOGGING.md).
+
+Remaining limits: no overnight or full-task gameplay acceptance; the earlier underlying capture/scheduling stall is unresolved. Fault outbox/type template exists, but external gateway/whole-container exit wake-up is not deployed/verified. No new watchdog, host VM manager or autostart.
+
 Based on user fork main `ff7a377922ff1f8510bcc21fb90b88a098ffe0e5`, delivered on `codex/client-linux-docker`. Existing `server/`, root `Dockerfile` and root `.dockerignore` retain their baseline contents. Client builds use `client/` exclusively. No remote model deployment/configuration was changed.
 
 第一阶段仅验收 **Windows 虚拟显示桌面 + Linux client 基础控制**。不把本表写成原神、反作弊、独显画面或模型游戏闭环通过。源码和双语操作说明交付同一 fork，私有运行数据/原始事件证据不进入 Git。
@@ -267,3 +316,29 @@ The user requested starting the new client and pushing after successful verifica
 Two live database snapshots confirmed growth from **106 completed steps / 641 action slices / 108 images** to **349 completed steps / 2,094 action slices / 350 images**. All 349 completed batches had six completed slice records, model replies, component timings and existing referenced screenshots. First/middle/latest JPEGs decoded as 1920×1080×3; no missing indexed files, missing step images, recording failures, stale-frame guards or storage-pressure events were observed. The second snapshot used 98,312,742 image bytes and a 6,008,832-byte database. The extra frame/current action tail in a live snapshot is expected from the overlapping pipeline.
 
 The client remains running after validation, so these counts are a checkpoint, not a final run total or overnight stability claim. The original failed client container was removed without deleting volumes after the user's explicit request; existing host logs and the new recorder volume remain. Windows ID/start time were unchanged. Full test results remain 46 total / 43 passed / 3 PowerShell skips; the strengthened timestamp-expiry/count-retention assertions were rechecked in the 10-test recorder suite. Runtime source fingerprint in session metadata matches the deployed image; screenshot/model content stays private.
+
+## 2026-12-06 20:34 CST — external thought deployment
+
+Server implementation main ed0885c was backed up and applied inside the existing server container, then restarted by the operator. Actual Python 3.13 environment passed 59 selected CPU tests; seven GPU requests returned valid actions, retained both external thoughts and continuous episode turns, without game input. Full CUDA production image was not rebuilt.
+
+Client started 20:29:11, image manifest d1eb541b2cf9 / container854199f96d8d. Default thought_prefix+Adaptive keeps one fixed follow-instructions system, negotiates external_thought_v1 and verifies exact acknowledgements. 97 offline tests:94 passed/3 skipped. Live sample:13/13 acknowledgements, eight plan versions retained prior reasoning, one system hash, zero server system-change resets; pause had no new API starts, resume succeeded.31 installed source files match. Screenshots show distance221m then93m; this is local progress, not a controlled efficiency comparison or completed quest. Existing lifecycle and silent logging remain.
+
+Private external-thought-deploy-latest.json locates exact backups/evidence. Restore the previous client config/container/image only after stopping the current controller; server rollback restores backed-up files and needs another operator container restart. Preserve current learning/logs/model/cache.
+
+## 2026-12-06 independent actor follow-up
+
+Final client22:02:11 keeps its own continuous inference/action loop and consumes only newly published DeepSeek hints. No-hint, expired-hint and model-pause states continue actor inference; no placeholder or periodic old-hint injection. New hints do not interrupt in-flight replies/actions. Receipt-consumed hints are not replayed after malformed actions or context recovery. Manual pause and true peer faults retain shared stop semantics.106 isolated tests:103 pass/3 no-pwsh skips. Initial live audit:8 autonomous turns before first hint,6 single-use hints/6 matching receipts,360 unmodified turns,one system prompt and retained reasoning. Manual pause starts no new calls; resume needs no plan.31 actual DeepSeek decisions accepted at median1.30/max2.56 s with reasoning none;602 actor records/604 native screenshots without missing images. Windows and remote server unchanged. Exact final run/evidence/backups remain in the private deployment index; no long-run or comparative gameplay claim.
+
+Final follow-up snapshot:381 actor requests,49 autonomous before first valid guidance,5 hints/5 matching receipts with no duplicate version,376 turns without injection,one system and retained history. First DeepSeek round had an invalid assessment enum and recovered to18 accepted rounds while the actor kept running. No actor errors/fault;31 deployed source files matched. Counts are asynchronous snapshots, not one transaction.
+
+## 2026-12-06 external-only generation acceptance
+
+Server allow_self_thinking=false preserves reasoning-mode SASH while disabling voluntary/forced thought generation.108 client tests:105 pass/3 skips;22 protocol/44 actual-container CPU tests;36 zero-input GPU calls with18 hints,zero generated reasoning,15 retained episodes and36 continuous turns. Initial smoke used an incomplete system and triggered format retries; corrected production prompt passed. Client22:37:11 restored:458 verified zero-reasoning receipts,8 hints injected once,450 turns without injected text,one system/retained history,4.96 observations/s. Eight injection calls max182.20ms; occasional regular turns still overrun. Later897 batches executed/no fault,with8 diagnostic screenshots dropped nonfatally. Private index preserves image/config/server source backups. This is not a controlled game-quality comparison.
+
+## 2026-12-06 continuous visual decision acceptance
+
+Client-only Schema v4 removes action/receipt/capability/outcome input and task contracts/verification windows. Preserve normal4-second cadence,reasoning none,1536 output tokens and original hint/speech limits.102 tests:99 passed/3 skipped. Actual audit:15 accepted decisions/1 recovered malformed output,exact four output fields,no forbidden structured input,median request interval4.025s/HTTP1.246s;330 actor requests with zero self-generated reasoning,14 single-use hint injections and one fixed system. Later42 accepted/1 recovered format failure,875 executed batches and883 native PPM without missing references/no fault.31 deployed sources matched. Prior memory/diagnostics preserved;server andWindows unchanged. This verifies wiring/continuity,not gameplay quality or long-run stability.
+
+## 2026-12-06 final operator shutdown
+
+Client andWindows/QEMU stopped normally(exit0/noOOM),after stopping the local viewer and verifying zeroSPICE/VNC clients. Guest identity/data andflight/planner evidence remain. HostGPU/audio drivers restored;existing gpu-inference returned healthy and a real0.6B embedding succeeded(HTTP200,1024 finite dimensions). Local desktop remained active. Gameplay is stopped by operator intent,without automatic restart.

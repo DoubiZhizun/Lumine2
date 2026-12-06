@@ -1,0 +1,8 @@
+# Optional source-only overlay. Do not use until credentials and target focus
+# have been provided by the operator. Base single-model service is unchanged.
+services:
+  client:
+    ports:
+      - "${LUMINE_PLANNER_BIND:-127.0.0.1}:${LUMINE_PLANNER_PORT:-8765}:8765"
+    volumes:
+      - ${LUMINE_PLANNER_CONFIG:?Set private planner JSON path}:/run/planner/config.json:ro

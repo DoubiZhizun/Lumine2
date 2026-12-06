@@ -79,7 +79,7 @@ python3 client/scripts/analyze_throughput.py \
   --out-dir /absolute/private/report --plot
 ```
 
-输出逐秒/逐请求CSV、长交接CSV、汇总JSON及可选曲线图。分别计数截图、模型采样、独立采样帧、成功响应、动作完成切片与非空切片；切片率在每次真实完成时计数，不用“批次数×6”估计。输入事件数不等于动作Hz或游戏渲染FPS。人工提前停止的末尾不足一秒留原日志，但不混入整秒平均，`complete_window=false` 不会把部分数据写成完整十分钟。计量写盘故障会请求停止，保持输入释放路径可运行。见[实际吞吐结果](../../deploy/qemu/ACCEPTANCE.md#throughput-run)。
+输出逐秒/逐请求CSV、长交接CSV、汇总JSON及可选曲线图。分别计数截图、模型采样、独立采样帧、成功响应、动作完成切片与非空切片；切片率在每次真实完成时计数，不用“批次数×6”估计。输入事件数不等于动作Hz或游戏渲染FPS。人工提前停止的末尾不足一秒留原日志，但不混入整秒平均，`complete_window=false` 不会把部分数据写成完整十分钟。计量写盘故障静默停用记录，不停止 client；显式请求的有限测试时长仍然有效。见[实际吞吐结果](../../deploy/qemu/ACCEPTANCE.md#throughput-run)。
 
 
 只检查QMP开销而不请求模型或发送非零输入时，先停现有client，再用相同私有挂载运行有限时探针：

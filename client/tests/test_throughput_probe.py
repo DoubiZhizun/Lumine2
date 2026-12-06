@@ -36,16 +36,26 @@ class ThroughputTests(unittest.TestCase):
             self.assertEqual(seconds[0]['batch_completed'], 0)
             self.assertEqual(seconds[0]['request_started'], 0)
 
-    def test_writer_error_stops_without_interrupting_input_cleanup(self):
+    def test_writer_error_does_not_stop_client(self):
         with tempfile.TemporaryDirectory() as directory:
             meter = probe.Metrics(Path(directory)/'capture', 1)
             stop = threading.Event()
             meter.stop_controller = SimpleNamespace(event=stop)
             meter.error = OSError('synthetic output failure')
             meter.record('qmp_messages')  # Never throw after an acknowledged key-up.
-            self.assertTrue(stop.is_set())
-            with self.assertRaises(RuntimeError):
-                meter.close()
+            self.assertFalse(stop.is_set())
+            meter.close()
+
+    def test_measurement_deadline_remains_active_after_log_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            meter = probe.Metrics(Path(directory)/'capture', .05)
+            stop = threading.Event()
+            meter.stop_controller = SimpleNamespace(event=stop)
+            try:
+                meter.begin()
+                meter.error = OSError('synthetic disk failure')
+                self.assertTrue(stop.wait(1))
+            finally: meter.close()
 
     def test_analysis_excludes_the_partial_final_second(self):
         analysis_path = PATH.with_name('analyze_throughput.py')

@@ -18,7 +18,7 @@ The model API, prompts, 5 FPS observations, 30 Hz actions, six slices, BGR frame
 | `--target-ready` | Required manual visual confirmation before QMP evaluation; cannot detect guest focus loss |
 | `--probe` | Read-only remote model/DNS and virtual capture checks, no reset/input |
 | `--release-inputs` | Release recorded held keys/buttons after the old sole client has stopped |
-| `--record-frames` | Additionally embed processed frames; native-resolution JPEG screenshots are already saved by default |
+| `--record-frames` | Additionally embed processed frames; native screenshots are recorded separately on a best-effort basis |
 | `--execution-data-path /logs/name.jsonl` | Additional legacy JSONL export, outside retention; default recorder is /logs/flight |
 
 `--process-name` and game process settings focus only the native Windows backend. QMP neither looks up nor focuses a guest process. Stop before manual interaction, fullscreen changes, login or UAC dialogs. Paused VM, missing/stale screenshots, wrong dimensions and capture errors refuse automatic actions; explicit manual readiness remains necessary. Relative mouse movement and wheel **clicks** retain the action protocol; QMP wheel buttons produce paired down/up events. No second action scheduler or protocol conversion is added.

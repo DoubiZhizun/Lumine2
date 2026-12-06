@@ -10,6 +10,14 @@ if (($#)); then shift; fi
 case "$command" in
   build) "${compose[@]}" build "$@" ;;
   start) "${compose[@]}" run -d --no-deps --name lumine-client --service-ports client "$@" ;;
+  start-planner)
+    : "${LUMINE_PLANNER_CONFIG:?Set the private planner JSON path}"
+    : "${LUMINE_PLANNER_SCOPE:?Set a stable game/account/save scope}"
+    # Still requires explicit --target-ready from the operator. No VM management.
+    compose+=(-f "$here/compose.planner.yaml")
+    "${compose[@]}" run -d --no-deps --name lumine-client --service-ports client \
+      --planner-config /run/planner/config.json --planner-scope "$LUMINE_PLANNER_SCOPE" "$@"
+    ;;
   probe) "${compose[@]}" run --rm --no-deps client --probe "$@" ;;
   release) "${compose[@]}" run --rm --no-deps client --release-inputs "$@" ;;
   stop)
@@ -29,5 +37,5 @@ case "$command" in
       --mount type=volume,source=lumine-client-logs,target=/logs \
       --entrypoint python lumine2-client:phase1 -m lumine2_client.runtime_log --table "${1:-summary}"
     ;;
-  *) echo 'Usage: client.sh {build|start [client options]|probe|release|stop|remove|test|logs [summary|events|actions|steps]}'; exit 2 ;;
+  *) echo 'Usage: client.sh {build|start [client options]|start-planner [client options]|probe|release|stop|remove|test|logs [summary|events|actions|steps]}'; exit 2 ;;
 esac
