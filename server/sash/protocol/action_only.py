@@ -38,6 +38,14 @@ def parse_action_only(body):
     return value
 
 
+def parse_allow_self_thinking(body):
+    """Control newly generated thoughts without discarding episodic history."""
+    value = body.get('allow_self_thinking', True)
+    if type(value) is not bool:
+        raise ValueError('allow_self_thinking must be a JSON boolean')
+    return value
+
+
 def validate_clean_history(history):
     # Only assistant replies count: the system prompt describes both output
     # modes, and user screenshots/instructions are not assistant reasoning.

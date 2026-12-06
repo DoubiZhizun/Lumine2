@@ -2,6 +2,16 @@
 # dependencies once; the runtime stage does not ship nvcc or the CUDA SDK.
 ARG CUDA_VERSION=13.3.0
 ARG UBUNTU_VERSION=ubuntu22.04
+ARG PROTOCOL_TEST_IMAGE=python:3.14-slim@sha256:32a61bfe58712831edfb4e913c8a13a7a1cc2919e7e12b1d9cecec936979ab53
+
+# Fast protocol/serving-logic smoke without CUDA, torch, a GPU or model weights.
+# docker build --target protocol-test -t lumine2-server:protocol-test .
+FROM ${PROTOCOL_TEST_IMAGE} AS protocol-test
+WORKDIR /app/server
+COPY server/sash ./sash
+COPY server/tests/__init__.py server/tests/test_external_thought.py server/tests/test_thought_format.py ./tests/
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN python -m unittest tests.test_external_thought tests.test_thought_format -v
 
 FROM nvidia/cuda:${CUDA_VERSION}-devel-${UBUNTU_VERSION} AS builder
 
@@ -95,11 +105,23 @@ RUN if [ -n "${BUILD_PROXY}" ]; then \
 
 RUN ATTENTION_BACKEND=fa2 python -m sash.check_install --imports-only
 
+# The protocol extension must be present in the installed package. This check
+# imports no GPU engine and does not load weights.
+RUN python -c 'from sash.protocol.external_thought import PROTOCOL_VERSION, parse_external_thought; assert PROTOCOL_VERSION == "external_thought_v1"; assert parse_external_thought({"external_thought": {"id": "build", "text": "Follow the latest instruction"}}, reasoning=True, action_only=False)["id"] == "build"'
+RUN python -c 'from sash.protocol.action_only import parse_allow_self_thinking; assert parse_allow_self_thinking({}) is True; assert parse_allow_self_thinking({"allow_self_thinking": False}) is False'
+
 # phase_segmented_sort is loaded through torch.utils.cpp_extension. Compile it
 # now so the runtime can load the cached .so without nvcc or a C++ toolchain.
 RUN mkdir -p /opt/torch-extensions \
     && TORCH_EXTENSIONS_DIR=/opt/torch-extensions python -c \
         'from sash.kernels.phase_segmented_sort import prepare_segmented_sort; prepare_segmented_sort()'
+
+
+# Optional CPU logic checks using the same installed server as the runtime.
+# Tests are copied only into this target, never into builder/runtime.
+FROM builder AS test
+COPY server/tests ./tests
+RUN env -u MODEL_PATH python -m unittest tests.test_external_thought tests.test_thought_format tests.test_server_endpoints tests.test_reasoning_cache -v
 
 
 FROM nvidia/cuda:${CUDA_VERSION}-runtime-${UBUNTU_VERSION} AS runtime

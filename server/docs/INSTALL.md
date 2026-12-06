@@ -44,6 +44,20 @@ Build from the repository root:
 docker build --platform linux/amd64 -t lumine2-server:5090 .
 ```
 
+Two optional validation targets use the same Dockerfile:
+
+```bash
+# Fast CPU protocol, HTTP/SSE and history tests; no CUDA, torch or weights.
+docker build --target protocol-test -t lumine2-server:protocol-test .
+# Broader CPU-fake regressions after building the CUDA dependencies.
+docker build --target test -t lumine2-server:test .
+```
+
+The lightweight target uses pinned Python 3.14; builder/runtime use Python 3.13.
+Tests live only in validation targets and are excluded from the final runtime.
+The builder checks that the installed `external_thought_v1` module is packaged.
+These tests do not replace a GPU inference smoke on the deployed server.
+
 Run with the checkpoint mounted read-only. The named cache volume preserves Triton, CUDA and CuTeDSL compilation caches:
 
 ```bash

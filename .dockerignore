@@ -8,7 +8,6 @@
 client
 docs
 server/docs
-server/tests
 
 .env
 .env.*
