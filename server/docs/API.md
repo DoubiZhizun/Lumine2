@@ -50,6 +50,14 @@ A reply contains an optional thought followed by one action covering **six 33 ms
 
 A changed system prompt, `POST /reset`, or 10 seconds of inactivity by default starts a new session. The idle timeout is configurable. One request runs at a time; a concurrent request receives **HTTP 409**.
 
+### Disable self-generated thinking while keeping SASH
+
+Set `"allow_self_thinking": false` on each chat-completion request. Keep the server in reasoning mode so the 15-episode/120-frame SASH history remains available. This forces action-only generation for the current turn, suppressing both voluntary and periodic forced thinking. It accepts existing thought episodes and can be combined with `external_thought`: the supplied thought is prefilled, followed only by newly generated actions. Without a new hint, omit `external_thought` and continue action generation using the existing history.
+
+Negotiate `/health` fields `self_thinking_control_supported: true` and `self_thinking_control_protocol_version: "self_thinking_control_v1"`. JSON responses and the first SSE content event return `decoder_policy.action_only_effective: true` and `reasoning_tokens_generated: 0`; external-origin acknowledgement remains separate. Omission defaults to `true`, preserving Adaptive Thinking. The value must be a JSON boolean.
+
+This differs from legacy `action_only=true`, which requires clean action-only assistant history, and from `--no-reasoning`, which changes context mode. `--force-thinking-steps -1` only disables scheduled forcing; it does not suppress voluntary thinking. The new request field changes generation policy without replacing or clearing SASH history. Short external thoughts still share the same episode capacity; no extra unbounded history is created.
+
 ### External planner instructions without changing the system
 
 In Adaptive Thinking mode, `external_thought_v1` accepts a planner's short
@@ -106,6 +114,7 @@ or navigation quality.
 |---|---|
 | `POST /v1/chat/completions` | OpenAI-style chat completion; `stream: true` returns SSE after the entire turn has been validated |
 | `max_tokens` / `max_completion_tokens` | Output budget; default 512 |
+| `allow_self_thinking` | Boolean, default `true`; `false` generates only actions while preserving existing SASH thought history and accepting external thoughts |
 | `action_only` | `true` skips thinking for this request; always on with `--no-reasoning` |
 | `external_thought` | `{id,text}` supplies the current thought prefix; requires Adaptive Thinking and no `action_only` |
 | `include_reasoning_context` | `true` includes the retained reasoning history in the response; reasoning mode only |

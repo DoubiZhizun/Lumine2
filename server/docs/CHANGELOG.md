@@ -32,3 +32,7 @@
   clients omit the field to retain the old API behavior, or restore the previous
   server files/image after stopping the corresponding client. Preserve model
   weights, caches, planner state and logs during any deployment.
+
+## 2026-12-06 — generation policy independent of SASH history
+
+Add per-request allow_self_thinking=false with self_thinking_control_v1 capability negotiation. Force action decoding while accepting existing reasoning episodes and external_thought prefixes. Preserve legacy action_only history restrictions and default Adaptive behavior. JSON/SSE expose zero-generated-reasoning decoder receipts. Docker packaging checks the parser;CPU protocol22 tests and actual-container44 selected tests pass. Client external mode maps to this field and verifies receipts. Existing container files are backed up and installed;PID1 still needs the operator's container restart before GPU/live acceptance. Full CUDA production image rebuild is left to the operator.

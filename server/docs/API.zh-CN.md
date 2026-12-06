@@ -50,6 +50,14 @@ print(json.load(urllib.request.urlopen(request))["choices"][0]["message"]["conte
 
 系统提示词发生变化、调用 `POST /reset`，或达到空闲超时（默认 10 秒）时，会开始新会话。空闲超时可配置。服务一次处理一个请求，并发请求返回 **HTTP 409**。
 
+### 关闭自主思考并保留SASH
+
+每轮请求设置 `"allow_self_thinking": false`，server仍保留reasoning模式的15个episode/120帧SASH上下文。该参数只让当前轮生成动作，同时屏蔽自主和定期强制thinking；允许历史中存在思考，也可与 `external_thought` 同用。外部短指示预填为当前轮thought，小模型只续写动作；没有新指示则省略external_thought，继续利用已有上下文行动。
+
+先协商health的 `self_thinking_control_supported: true` 与 `self_thinking_control_protocol_version: "self_thinking_control_v1"`；JSON响应和首个SSE正文事件以decoder_policy确认 `action_only_effective: true`、`reasoning_tokens_generated: 0`。外部指示另有来源回执。不传时默认true，兼容原Adaptive Thinking；只接受JSON布尔值。
+
+旧action_only=true要求assistant历史不含思考，不能代替此参数；--no-reasoning改变上下文模式，也不能用于保留外部episode。--force-thinking-steps -1仅关闭定期强制思考，仍允许模型自发thinking。新参数不清空/替换历史，外部指示仍共用同一episode容量，不另建无限追加历史。
+
 ### 不修改 system 的外部策略指示
 
 Adaptive Thinking 模式下，`external_thought_v1` 将外部 planner 的短指示放入**当前 assistant 轮次的 thought 前缀**，位于当前截图之后、动作之前。system 保持固定，例如将总体职责设为“跟随最新注入的指示，根据当前画面选择操作”。不要每次换指示就改写 system。这是沿用论文 thought→action 格式的扩展，并非论文已提供或验证的双模型 API。
@@ -75,6 +83,7 @@ Adaptive Thinking 模式下，`external_thought_v1` 将外部 planner 的短指�
 |---|---|
 | `POST /v1/chat/completions` | OpenAI 风格的对话补全；`stream: true` 使用 SSE，但会先校验完整轮次再发送内容 |
 | `max_tokens` / `max_completion_tokens` | 输出 token 预算，默认 512 |
+| `allow_self_thinking` | 布尔值，默认true；false仅生成动作，保留SASH思考历史并允许外部thought |
 | `action_only` | 设为 `true` 时，本次请求跳过思考；`--no-reasoning` 模式下始终启用 |
 | `external_thought` | `{id,text}`，提供当前轮思考前缀；要求 Adaptive Thinking 且不启用 `action_only` |
 | `include_reasoning_context` | 设为 `true` 时，响应包含保留的思考历史；仅用于思考模式 |

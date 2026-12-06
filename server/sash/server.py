@@ -54,6 +54,7 @@ from sash.protocol.action_only import (
     FORBIDDEN_MARKERS,
     ActionOnlyViolation,
     parse_action_only,
+    parse_allow_self_thinking,
     validate_clean_history,
     validated_decoder_policy,
 )
@@ -1926,6 +1927,8 @@ def _stream_checked_reasoning(messages, max_tokens, base, parse_ms, action_only=
            "total_ms": round((time.perf_counter() - started) * 1000, 1)})
     origin = ({"external_thought": extras["external_thought"]}
               if extras.get("external_thought") is not None else {})
+    if extras.get('decoder_policy') is not None:
+        origin['decoder_policy'] = extras['decoder_policy']
     yield sse({**base, **origin, "choices": [{"index": 0,
         "delta": {"role": "assistant", "content": reply}, "finish_reason": None}]})
     yield sse({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": extras.get("finish_reason", "stop")}],
@@ -1944,6 +1947,7 @@ def _stream_chat_sync(
     predecoded: dict | None = None,
     release_slot: bool = False,
     action_only: bool = False,
+    allow_self_thinking: bool = True,
 ):
     """Sync generator yielding SSE bytes. FastAPI runs this in a thread pool.
 
@@ -1968,7 +1972,7 @@ def _stream_chat_sync(
                     except ActionOnlyViolation as exc:
                         raise HTTPException(status_code=409, detail=str(exc)) from exc
                 yield from _stream_checked_reasoning(messages, max_tokens, base, parse_ms,
-                                                     action_only=action_only)
+                                                     action_only=action_only or not allow_self_thinking)
             except HTTPException as exc:
                 yield _sse({"error": {"message": exc.detail, "code": exc.status_code}})
                 yield b"data: [DONE]\n\n"
@@ -2010,6 +2014,8 @@ async def chat_completions(request: Request):
     try:
         # Without reasoning every request is action-only; with it, clients opt in per request.
         action_only = parse_action_only(body) or not _reasoning
+        allow_self_thinking = parse_allow_self_thinking(body)
+        decode_actions_only = action_only or not allow_self_thinking
         external = parse_external_thought(body, reasoning=_reasoning, action_only=action_only)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2068,6 +2074,7 @@ async def chat_completions(request: Request):
                             messages, max_tokens, cid, model_name,
                             parse_ms=parse_ms, predecoded=predecoded, release_slot=False,
                             action_only=action_only,
+                            allow_self_thinking=allow_self_thinking,
                         ))
                     )
                     for chunk in chunks:
@@ -2110,7 +2117,7 @@ async def chat_completions(request: Request):
                     _state._include_reasoning_context_images = allow_ctx_images
                     try:
                         reply_local, extras_local = _handle_chat(
-                            messages, max_tokens, parse_ms=parse_ms, action_only=action_only
+                            messages, max_tokens, parse_ms=parse_ms, action_only=decode_actions_only
                         )
                     finally:
                         _predecoded_tls.entry = None
@@ -2283,7 +2290,7 @@ async def chat_completions(request: Request):
         "_latency_ms": round(total_ms, 1),
         "_gpu_wall_ms": extras.get("gpu_wall_ms", 0.0),
     }
-    if action_only and extras.get("decoder_policy") is not None:
+    if (decode_actions_only or external) and extras.get("decoder_policy") is not None:
         response_body["decoder_policy"] = extras["decoder_policy"]
     if extras.get("external_thought") is not None:
         response_body["external_thought"] = extras["external_thought"]
@@ -2373,6 +2380,8 @@ async def health():
             "busy":          busy,
             "action_only_supported": True,
             "action_only_protocol_version": ACTION_ONLY_PROTOCOL_VERSION,
+            "self_thinking_control_supported": True,
+            "self_thinking_control_protocol_version": "self_thinking_control_v1",
             "external_thought_supported": _reasoning,
             "external_thought_protocol_version": EXTERNAL_THOUGHT_PROTOCOL_VERSION,
             "action_only_streaming_supported": True,

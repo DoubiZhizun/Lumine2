@@ -21,7 +21,7 @@ from sash.protocol.external_thought import (
     MESSAGE_KEY, PROTOCOL_VERSION, attach_instruction, finish_external_reply,
     parse_external_thought, thought_prefix,
 )
-from sash.protocol.action_only import validated_decoder_policy, parse_action_only
+from sash.protocol.action_only import validated_decoder_policy, parse_action_only, parse_allow_self_thinking
 from sash.protocol.reasoning_history import ReasoningHistory
 from sash.special_tokens import ACTION_START_ID, ACTION_END_ID, IM_END_ID, THOUGHT_START_ID
 
@@ -52,6 +52,12 @@ def functions(*names, **extra):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_self_thinking_control_is_explicit_boolean_and_defaults_to_on(self):
+        self.assertTrue(parse_allow_self_thinking({}))
+        self.assertFalse(parse_allow_self_thinking({'allow_self_thinking':False}))
+        for invalid in (0, 1, None, 'false'):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                parse_allow_self_thinking({'allow_self_thinking':invalid})
     def parse(self, value, **kwargs):
         return parse_external_thought({"external_thought": value}, reasoning=kwargs.get("reasoning", True), action_only=kwargs.get("action_only", False))
 
@@ -231,12 +237,15 @@ class EndpointTests(unittest.TestCase):
                 parse_ms=0., prepare_ms=0., preprocess_ms=0., prefill_ms=0., decode_ms=0., close_ms=0.)
             if external:
                 extras['external_thought'] = {**external, 'source': 'external_planner', 'protocol_version': PROTOCOL_VERSION}
+            if kwargs.get('action_only'):
+                extras['decoder_policy'] = {'action_only_effective':True,'reasoning_tokens_generated':0}
             return finish_external_reply(external, ACTION), extras
         ns = functions("chat_completions", "_record_history", "_stream_checked_reasoning", "_stream_chat_sync", Request=object,
             asyncio=asyncio, os=os, uuid=uuid, HTTPException=HTTPError, JSONResponse=Response,
             _reasoning=True, _reasoning_history_rounds=15, _state=state, _executor=ex,
             MODEL_PATH='/model/test', config=SimpleNamespace(get_bool=lambda key:False, get_int=lambda key:0),
-            parse_action_only=parse_action_only, parse_external_thought=parse_external_thought,
+            parse_action_only=parse_action_only, parse_allow_self_thinking=parse_allow_self_thinking,
+            parse_external_thought=parse_external_thought,
             attach_instruction=attach_instruction, _predecoded_tls=SimpleNamespace(),
             _predecode_user_image_maybe_async=predecode, _request_slot_lock=threading.Lock(),
             _inference_lock=threading.Lock(), _handle_chat=handle,
@@ -286,6 +295,37 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(caught.exception.status_code, 400)
             self.assertFalse(received)
             self.assertFalse(ns['_request_slot_lock'].locked())
+
+    def test_self_thinking_off_keeps_external_episodes_and_forces_action_decoder(self):
+        ns, state, received, _, _ = self.setup_endpoint()
+        messages = [{'role':'system','content':'fixed'}, {'role':'user','content':'frame'}]
+        for i in range(20):
+            # External hints and plain action turns share the original SASH state.
+            for hint in (True, False):
+                body = {'messages':messages, 'allow_self_thinking':False}
+                if hint: body['external_thought'] = {**INSTRUCTION, 'id':str(i)}
+                result = json.loads(asyncio.run(ns['chat_completions'](self.request(body))).body)
+                self.assertTrue(result['decoder_policy']['action_only_effective'])
+                self.assertEqual(result['decoder_policy']['reasoning_tokens_generated'],0)
+                if not hint:
+                    self.assertEqual(result['choices'][0]['message']['content'], ACTION)
+                    self.assertNotIn('external_thought',result)
+        self.assertEqual(len(state.reasoning_context.reasoning),15)
+        self.assertEqual(state.reasoning_context.action_frames,1)
+        self.assertEqual(state.episode_turns,40)
+        self.assertGreater(len(received[-1]),3)
+
+    def test_stream_self_thinking_off_preserves_external_history_and_receipt(self):
+        ns, state, _, _, _ = self.setup_endpoint()
+        for hint in (True, False):
+            user = attach_instruction({'role':'user','content':'frame'},INSTRUCTION if hint else None)
+            messages = [{'role':'system','content':'fixed'}]+list(state.history)+[user]
+            chunks = list(ns['_stream_chat_sync'](messages,64,'request','model',allow_self_thinking=False))
+            first = json.loads(chunks[0].decode().removeprefix('data: '))
+            self.assertTrue(first['decoder_policy']['action_only_effective'])
+            self.assertEqual(first['decoder_policy']['reasoning_tokens_generated'],0)
+        self.assertEqual(len(state.reasoning_context.reasoning),1)
+        self.assertEqual(state.reasoning_context.action_frames,1)
 
     def test_stream_contains_origin_and_promotes_actual_action(self):
         ns, state, _, emit, _ = self.setup_endpoint()

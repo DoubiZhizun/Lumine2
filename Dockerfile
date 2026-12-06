@@ -108,6 +108,7 @@ RUN ATTENTION_BACKEND=fa2 python -m sash.check_install --imports-only
 # The protocol extension must be present in the installed package. This check
 # imports no GPU engine and does not load weights.
 RUN python -c 'from sash.protocol.external_thought import PROTOCOL_VERSION, parse_external_thought; assert PROTOCOL_VERSION == "external_thought_v1"; assert parse_external_thought({"external_thought": {"id": "build", "text": "Follow the latest instruction"}}, reasoning=True, action_only=False)["id"] == "build"'
+RUN python -c 'from sash.protocol.action_only import parse_allow_self_thinking; assert parse_allow_self_thinking({}) is True; assert parse_allow_self_thinking({"allow_self_thinking": False}) is False'
 
 # phase_segmented_sort is loaded through torch.utils.cpp_extension. Compile it
 # now so the runtime can load the cached .so without nvcc or a C++ toolchain.
