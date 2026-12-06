@@ -1,0 +1,18 @@
+# Server changes
+
+## 2026-12-06 — external planner thought prefix
+
+- Added optional `external_thought_v1` (`id`, `text`) to HTTP/SSE current-frame
+  requests. With a fixed system, the supplied thought is prefilled before the
+  generated action; native SASH promotes the actual completed turn and retains
+  older reasoning episodes. Original requests remain unchanged.
+- Added health capability, response acknowledgement and request-log provenance.
+  No mode switch, synthetic historical actions, weight update or new watchdog.
+- Updated Docker packaging: a pinned CPU-only `protocol-test` target, an optional
+  broader `test` target and installed-module verification. Tests are absent from
+  the final runtime. CPU target passes 19 tests; GPU inference and full CUDA
+  runtime build await the existing server's SSH access/deployment.
+- Main worktree only; production server/client have not been updated. Rollback:
+  clients omit the field to retain the old API behavior, or restore the previous
+  server files/image after stopping the corresponding client. Preserve model
+  weights, caches, planner state and logs during any deployment.

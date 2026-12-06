@@ -50,6 +50,55 @@ A reply contains an optional thought followed by one action covering **six 33 ms
 
 A changed system prompt, `POST /reset`, or 10 seconds of inactivity by default starts a new session. The idle timeout is configurable. One request runs at a time; a concurrent request receives **HTTP 409**.
 
+### External planner instructions without changing the system
+
+In Adaptive Thinking mode, `external_thought_v1` accepts a planner's short
+instruction as the **current assistant turn's thought prefix**, immediately after
+the current image and before the action continuation. Keep the system prompt
+constant, for example with the objective “Follow the latest supplied instruction
+and choose actions from the current screen.” Do not rewrite the system for each
+instruction. This is an extension using Lumine2's thought–action format, not an
+external-planner API specified or evaluated by the paper.
+
+Check `/health` for `external_thought_supported: true` and
+`external_thought_protocol_version: "external_thought_v1"` first. Older servers
+may ignore unknown fields; clients must check capability and the response's
+instruction acknowledgement instead of assuming delivery.
+
+Add this top-level field to the existing current-frame request when issuing a
+new instruction (or an intentional reminder):
+
+```json
+"external_thought": {"id": "run-42:plan-3", "text": "Move toward the yellow quest marker."}
+```
+
+The server prefills `<|thought_start|>instruction<|thought_end|>` in the open
+assistant turn and generates only its action continuation. The returned content
+contains both the supplied thought and the newly generated action; no historical
+actions are invented. The JSON response and the first SSE content event include
+`external_thought` with its `id`, `text`, `source: "external_planner"`, and
+`protocol_version`. Request logs also identify the source. Supplied thought
+tokens count as prompt tokens; completion tokens count generated tokens only.
+
+The completed image–thought–action turn enters the ordinary SASH reasoning
+history. Older reasoning episodes remain (up to the configured limit). As with
+an internally generated thought, the recent action segment clears at the normal
+reasoning boundary and the thinking counter resets; the whole session does not
+reset. Later requests may omit the field and continue from retained history.
+IDs are correlation labels, not deduplication or ordering guarantees: deliberately
+resending a thought creates another reasoning episode. Clients own instruction
+versioning, stale-result rejection and deciding when to refresh.
+
+The field requires a current `user` observation, reasoning mode and
+`action_only: false` (the default). Invalid combinations return HTTP 400.
+`id` is a nonempty string of at most 128 UTF-8 bytes; `text` is nonempty plain
+text of at most 512 characters / 2048 UTF-8 bytes, without protocol tokens.
+Only `id` and `text` are accepted. Do not put tokens or an assistant reply into
+the user image content, and do not submit fabricated history. A missing field
+keeps the original inference behavior. Gameplay efficacy still requires live
+validation; preserving context alone does not establish instruction-following
+or navigation quality.
+
 <details>
 <summary><strong>API endpoints and request options</strong></summary>
 
@@ -58,6 +107,7 @@ A changed system prompt, `POST /reset`, or 10 seconds of inactivity by default s
 | `POST /v1/chat/completions` | OpenAI-style chat completion; `stream: true` returns SSE after the entire turn has been validated |
 | `max_tokens` / `max_completion_tokens` | Output budget; default 512 |
 | `action_only` | `true` skips thinking for this request; always on with `--no-reasoning` |
+| `external_thought` | `{id,text}` supplies the current thought prefix; requires Adaptive Thinking and no `action_only` |
 | `include_reasoning_context` | `true` includes the retained reasoning history in the response; reasoning mode only |
 | `POST /reset` | Drop the session |
 | `GET /health` | Engine, mode, cache and kernel status |

@@ -50,6 +50,24 @@ print(json.load(urllib.request.urlopen(request))["choices"][0]["message"]["conte
 
 系统提示词发生变化、调用 `POST /reset`，或达到空闲超时（默认 10 秒）时，会开始新会话。空闲超时可配置。服务一次处理一个请求，并发请求返回 **HTTP 409**。
 
+### 不修改 system 的外部策略指示
+
+Adaptive Thinking 模式下，`external_thought_v1` 将外部 planner 的短指示放入**当前 assistant 轮次的 thought 前缀**，位于当前截图之后、动作之前。system 保持固定，例如将总体职责设为“跟随最新注入的指示，根据当前画面选择操作”。不要每次换指示就改写 system。这是沿用论文 thought→action 格式的扩展，并非论文已提供或验证的双模型 API。
+
+首先检查 `/health` 的 `external_thought_supported: true` 和 `external_thought_protocol_version: "external_thought_v1"`。旧服务可能忽略未知字段，客户端须核实能力和响应回执，不能假定指示送达。
+
+下发新指示或有意提醒时，在原有当前截图请求的顶层增加：
+
+```json
+"external_thought": {"id": "run-42:plan-3", "text": "朝黄色任务标记前进"}
+```
+
+服务将 `<|thought_start|>指示文本<|thought_end|>` 预填到当前 assistant 轮次，再由小模型生成动作。返回正文包含给定思考和刚生成的动作，不伪造历史动作。JSON 响应、首个 SSE 正文事件均带 `external_thought` 回执，包含 `id`、`text`、`source: "external_planner"` 和 `protocol_version`；请求日志也注明外部来源。预填文本计入输入 token，输出 token 仅计算实际生成部分。
+
+完成的“截图—思考—动作”按正常 SASH 规则进入思考历史，保留旧思考片段（受既有数量上限限制）。与模型自主思考一样，普通推理边界会清空近期动作段、重置思考计数，**不会清空整个会话**。后续请求可以不带此字段，继续使用保留的历史。`id` 仅供关联，不保证去重或排序；再次发送会增加新的思考片段。指示版本、过期动作丢弃与提醒频率由客户端管理。
+
+仅支持当前 `user` 观察、思考模式且不启用 `action_only`（默认不启用）；无效组合返回 HTTP 400。字段只能包含 `id`、`text`：非空 `id` 最多128个 UTF-8 字节；非空纯文本 `text` 最多512字符/2048个 UTF-8 字节，不能含协议 token。不要往 user 截图正文塞特殊 token、assistant 回复或伪造历史。不传新字段时保持原推理行为。实际服从性、导航和游戏收益仍需上线实测，保留上下文本身不代表效果已改善。
+
 <details>
 <summary><strong>API 接口与请求选项</strong></summary>
 
@@ -58,6 +76,7 @@ print(json.load(urllib.request.urlopen(request))["choices"][0]["message"]["conte
 | `POST /v1/chat/completions` | OpenAI 风格的对话补全；`stream: true` 使用 SSE，但会先校验完整轮次再发送内容 |
 | `max_tokens` / `max_completion_tokens` | 输出 token 预算，默认 512 |
 | `action_only` | 设为 `true` 时，本次请求跳过思考；`--no-reasoning` 模式下始终启用 |
+| `external_thought` | `{id,text}`，提供当前轮思考前缀；要求 Adaptive Thinking 且不启用 `action_only` |
 | `include_reasoning_context` | 设为 `true` 时，响应包含保留的思考历史；仅用于思考模式 |
 | `POST /reset` | 清空当前会话 |
 | `GET /health` | 查看引擎、模式、缓存与内核状态 |

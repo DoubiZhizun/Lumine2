@@ -43,6 +43,11 @@ import traceback
 import uuid
 
 from sash.protocol.reasoning_history import ReasoningHistory, check_thought_format
+from sash.protocol.external_thought import (
+    PROTOCOL_VERSION as EXTERNAL_THOUGHT_PROTOCOL_VERSION,
+    MESSAGE_KEY as EXTERNAL_THOUGHT_KEY,
+    parse_external_thought, thought_prefix, attach_instruction, finish_external_reply,
+)
 from sash.protocol.action_validation import validate_action_reply
 from sash.protocol.action_only import (
     PROTOCOL_VERSION as ACTION_ONLY_PROTOCOL_VERSION,
@@ -693,7 +698,7 @@ def _tokenise(messages: list[dict], images: list[tuple[bytes, bool]]) -> tuple[t
     # ProcessorMixin normalizes image_url blocks in place. Keep the request intact
     # so a capacity retry can still recover its current image via _parse_user_content.
     text = _processor.apply_chat_template(copy.deepcopy(messages), tokenize=False, add_generation_prompt=False) \
-           + "<|im_start|>assistant\n"
+           + "<|im_start|>assistant\n" + thought_prefix(messages[-1].get(EXTERNAL_THOUGHT_KEY))
     return _tokenise_rendered(text, images)
 
 
@@ -1012,6 +1017,8 @@ def _prefill_and_decode(
     """
     # No-op when async compaction already trimmed after the previous response.
     _trim_mtp_cache()
+    external = messages[-1].get(EXTERNAL_THOUGHT_KEY)
+    decode_actions = action_only or bool(external)
     e0, e1, e2, e3, e4 = _ev
 
     e0.record()
@@ -1042,8 +1049,8 @@ def _prefill_and_decode(
     _state.pending_closed_by_reply = False
     e2.record()
 
-    _executor.set_action_only(action_only)
-    if action_only:
+    _executor.set_action_only(decode_actions)
+    if decode_actions:
         first_tok = _sample_first_token(logits, force_thinking=force_thinking, action_only=True)
         tokens, accept_rate, n_steps, reply, guard_info = _decode_with_format_guard(
             first_tok, draft, max_tokens, action_only=True)
@@ -1074,10 +1081,10 @@ def _prefill_and_decode(
         finish_reason = getattr(_executor, "last_finish_reason", "stop")
 
     decoder_policy = None
-    if action_only:
+    if decode_actions:
         try:
             truncated = finish_reason == "length" and 0 < max_tokens < _min_action_tokens()
-            decoder_policy = validated_decoder_policy(action_only, tokens, reply, allow_truncated=truncated)
+            decoder_policy = validated_decoder_policy(decode_actions, tokens, reply, allow_truncated=truncated)
         except Exception:
             _do_reset(source="action_only_invalid_decode")
             raise
@@ -1115,14 +1122,22 @@ def _prefill_and_decode(
         slot_accept_rates  = [round(r, 3) for r in _executor._slot_accept_rates],
         n_steps            = n_steps,
         image_wh      = list(image_wh) if image_wh else None,
-        started_thinking = tokens[0] == THOUGHT_START_ID,
-        forced_thinking  = force_thinking,
+        started_thinking = bool(external) or tokens[0] == THOUGHT_START_ID,
+        forced_thinking  = force_thinking and not bool(external),
         carried_prev     = carried_prev,
         tail_unbacked    = _executor.tail_unbacked,
         net_mtp          = net_mtp,
     )
     if decoder_policy is not None:
         timing["decoder_policy"] = decoder_policy
+    if external:
+        try:
+            reply = finish_external_reply(external, reply)
+        except Exception:
+            _do_reset(source="external_thought_invalid_action")
+            raise
+        timing["external_thought"] = {**external, "source": "external_planner",
+                                      "protocol_version": EXTERNAL_THOUGHT_PROTOCOL_VERSION}
     if guard_info is not None:
         timing["decode_guard"] = guard_info
     return reply, net_kv, timing
@@ -1909,7 +1924,9 @@ def _stream_checked_reasoning(messages, max_tokens, base, parse_ms, action_only=
            "req_pos_after": _state.req.pos, "mtp_seq": _executor.mtp_seq.item(),
            "system_prefix": _state.system_prefix, "max_tokens": max_tokens,
            "total_ms": round((time.perf_counter() - started) * 1000, 1)})
-    yield sse({**base, "choices": [{"index": 0,
+    origin = ({"external_thought": extras["external_thought"]}
+              if extras.get("external_thought") is not None else {})
+    yield sse({**base, **origin, "choices": [{"index": 0,
         "delta": {"role": "assistant", "content": reply}, "finish_reason": None}]})
     yield sse({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": extras.get("finish_reason", "stop")}],
                "usage": {"prompt_tokens": extras["n_prefill_tok"],
@@ -1993,12 +2010,16 @@ async def chat_completions(request: Request):
     try:
         # Without reasoning every request is action-only; with it, clients opt in per request.
         action_only = parse_action_only(body) or not _reasoning
+        external = parse_external_thought(body, reasoning=_reasoning, action_only=action_only)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     client_msgs = body.get("messages", [])
     sys_end     = 1 if (client_msgs and client_msgs[0]["role"] == "system") else 0
     sys_msgs    = client_msgs[:sys_end]
-    cur_user    = client_msgs[-1] if client_msgs else {}
+    try:
+        cur_user = attach_instruction(client_msgs[-1] if client_msgs else {}, external)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     include_ctx = bool(body.get("include_reasoning_context"))
     allow_ctx_images = (
         body.get("include_reasoning_context_images") is True
@@ -2169,6 +2190,7 @@ async def chat_completions(request: Request):
                         "gpu_wall_ms":    extras_local.get("gpu_wall_ms", 0.0),
                         "total_ms":       round(total_ms_local, 1),
                         "decoder_policy": extras_local.get("decoder_policy"),
+                        "external_thought": extras_local.get("external_thought"),
                         "decode_guard":   extras_local.get("decode_guard"),
                         "reply_chars":    len(reply_local),
                         "reply_preview":  reply_local[:80],
@@ -2263,6 +2285,8 @@ async def chat_completions(request: Request):
     }
     if action_only and extras.get("decoder_policy") is not None:
         response_body["decoder_policy"] = extras["decoder_policy"]
+    if extras.get("external_thought") is not None:
+        response_body["external_thought"] = extras["external_thought"]
     if include_ctx and _reasoning:
         response_body["reasoning_context"] = extras["reasoning_context"]
     serialize_start = time.perf_counter()
@@ -2349,6 +2373,8 @@ async def health():
             "busy":          busy,
             "action_only_supported": True,
             "action_only_protocol_version": ACTION_ONLY_PROTOCOL_VERSION,
+            "external_thought_supported": _reasoning,
+            "external_thought_protocol_version": EXTERNAL_THOUGHT_PROTOCOL_VERSION,
             "action_only_streaming_supported": True,
             "action_only_forbidden_markers": list(FORBIDDEN_MARKERS),
             "action_format_guard_enabled": _action_format_guard_enabled(),

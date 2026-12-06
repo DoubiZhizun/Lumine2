@@ -44,6 +44,17 @@ bash start.sh --idle-reset-secs 3600
 docker build --platform linux/amd64 -t lumine2-server:5090 .
 ```
 
+同一 Dockerfile 还提供两个可选验证阶段：
+
+```bash
+# 快速 CPU 协议、HTTP/SSE 与历史测试，不需要 CUDA、torch 或权重。
+docker build --target protocol-test -t lumine2-server:protocol-test .
+# 构建 CUDA 依赖后，运行更完整的 CPU 模拟回归。
+docker build --target test -t lumine2-server:test .
+```
+
+轻量测试使用固定摘要的 Python 3.14，builder/runtime 仍使用 Python 3.13。测试文件只进入验证阶段，不进入最终运行镜像。builder 会检查已安装的 `external_thought_v1` 模块，防止漏包。上述测试不能替代部署后的 GPU 推理验证。
+
 运行时只读挂载模型；命名缓存卷用于保留 Triton、CUDA 与 CuTeDSL 编译缓存：
 
 ```bash
