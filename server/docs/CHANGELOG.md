@@ -1,5 +1,21 @@
 # Server changes
 
+## 2026-12-06 — existing-container deployment verified
+
+- Updated the existing server container in place from implementation commit
+  `ed0885c`, preserving a backup of the previous server source. The operator
+  restarted the container; no production image rebuild or host changes.
+- Actual Python 3.13 container environment: 59 selected CPU regressions pass.
+  A seven-request GPU smoke returned valid actions and retained both supplied
+  thoughts across instruction changes; episode turns remained continuous.
+  This smoke sent no game inputs.
+- The client now negotiates the capability, keeps one stable follow-instructions
+  system prompt, injects plans sparsely and validates acknowledgements. Initial
+  live checks retained earlier episodes and recorded zero system-change resets;
+  navigation efficacy and long-run stability remain separate validation work.
+- The complete CUDA runtime image has not been rebuilt; the Docker packaging
+  and lightweight protocol test target remain ready for a later image update.
+
 ## 2026-12-06 — external planner thought prefix
 
 - Added optional `external_thought_v1` (`id`, `text`) to HTTP/SSE current-frame
