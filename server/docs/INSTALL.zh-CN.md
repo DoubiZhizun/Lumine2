@@ -226,6 +226,10 @@ python -m sash.check_install --smoke
 >
 > 命令正常退出，输出包含 `"gpu_smoke": "passed"`。
 
+### 核对推理显卡
+
+启动日志及`/health`会报告实际推理设备的`gpu`、`gpu_uuid`、`gpu_device_index`和可用的`gpu_pci_address`。用`nvidia-smi --query-gpu=index,name,uuid --format=csv`对照；通过CUDA_VISIBLE_DEVICES或Docker的GPU选择限制显卡后，进程内编号通常为0，以UUID确认实际物理卡。可选设备属性不可用时对应字段为null。
+
 <a id="installer-notes"></a>
 
 <details>

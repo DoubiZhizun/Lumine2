@@ -121,4 +121,6 @@ or navigation quality.
 | `POST /reset` | Drop the session |
 | `GET /health` | Engine, mode, cache and kernel status |
 
+For the rank serving the HTTP API (`tp_rank`), `/health` and the startup log report `gpu` (name), `gpu_device_index` (process-local CUDA or HIP index), `gpu_uuid`, and `gpu_pci_address` (PCI domain, bus and slot). The UUID and PCI address can be `null` when the runtime does not provide them.
+
 </details>

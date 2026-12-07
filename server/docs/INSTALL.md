@@ -229,6 +229,10 @@ python -m sash.check_install --smoke
 >
 > The command exits successfully and its output includes `"gpu_smoke": "passed"`.
 
+### Verify the inference GPU
+
+Startup logs and `/health` report the executor's `gpu`, `gpu_uuid`, `gpu_device_index` and available `gpu_pci_address`. Compare them with `nvidia-smi --query-gpu=index,name,uuid --format=csv`. After selecting a device with CUDA_VISIBLE_DEVICES or Docker GPU selection, the process-local index is usually 0; use the UUID to identify the physical card. Optional properties are null when the runtime does not provide them.
+
 <a id="installer-notes"></a>
 
 <details>
