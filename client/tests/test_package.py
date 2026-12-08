@@ -25,7 +25,7 @@ class PackageTests(unittest.TestCase):
             probes=[MagicMock(),MagicMock()]
             for p in probes:p.__enter__.return_value=p
             probes[0].get.side_effect=client.requests.ConnectionError('closed idle connection')
-            response=SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'status':'ok'},close=lambda:None)
+            response=SimpleNamespace(status_code=200,raise_for_status=lambda:None,json=lambda:{'status':'ok'},close=lambda:None)
             probes[1].get.return_value=response
             with patch.object(client.requests,'Session',side_effect=probes), patch.object(m,'_request') as shared:
                 status=m.probe_alive()

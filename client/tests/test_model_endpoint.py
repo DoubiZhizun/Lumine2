@@ -6,6 +6,8 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
+from requests import HTTPError
+
 from lumine2_client.cli import parse_args
 from lumine2_client.model.client import ModelClient, make_model_client, normalize_endpoint
 from lumine2_client.model.inference import error_details
@@ -86,6 +88,51 @@ class ModelEndpointTests(unittest.TestCase):
         self.assertEqual(1, len(logs.output))
         self.assertIn("unencrypted HTTP", logs.output[0])
         self.assertNotIn("test-key", logs.output[0])
+
+    def test_independent_health_probe_uses_the_selected_mount_and_authorization(self):
+        calls = []
+
+        def health(handler):
+            calls.append((handler.path, handler.headers.get("Authorization")))
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b'{"status":"ok"}')
+
+        origin = self.serve(health)
+        for suffix in ("/chat/completions", "/v1/chat/completions"):
+            with self.subTest(suffix=suffix), ModelClient(
+                    origin + "/mounted" + suffix, "Lumine2", api_key="test-key") as client:
+                client._session.trust_env = False
+                with patch.object(client, "_request") as shared:
+                    self.assertEqual(client.probe_alive()["attempts"], 1)
+                shared.assert_not_called()
+        self.assertEqual(calls, [("/mounted/health", "Bearer test-key")] * 2)
+
+    def test_independent_health_probe_does_not_follow_redirects(self):
+        calls, redirected = [], []
+
+        def sink(handler):
+            redirected.append(handler.path)
+            handler.send_response(204)
+            handler.end_headers()
+
+        location = self.serve(sink) + "/fixture-redirect-target"
+
+        def redirect(handler):
+            calls.append((handler.path, handler.headers.get("Authorization")))
+            handler.send_response(302)
+            handler.send_header("Location", location)
+            handler.end_headers()
+
+        origin = self.serve(redirect)
+        with ModelClient(origin + "/mounted/v1", "Lumine2", api_key="test-key") as client:
+            client._session.trust_env = False
+            with self.assertRaisesRegex(HTTPError, "Redirects are disabled") as raised:
+                client.probe_alive()
+        self.assertEqual(calls, [("/mounted/health", "Bearer test-key")] * 2)
+        self.assertEqual(redirected, [])
+        self.assertNotIn(location, str(raised.exception))
+        self.assertNotIn("test-key", str(raised.exception))
 
     def test_no_authenticated_api_call_follows_a_redirect(self):
         source_calls, redirected_calls = [], []

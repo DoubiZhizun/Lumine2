@@ -20,6 +20,8 @@
 
 ## Linux / QEMU client (phase 1)
 
+This fork develops both server and client on `main`; the former `codex/dual-model-planner` branch has been merged. Pull `main` to build either component.
+
 The client also runs in a separate **Ubuntu 24.04 CPU-only container**, controlling an existing Windows 11 QEMU VM. The native Windows backend remains available. Build from `client/`, using its own Dockerfile and ignore file; the root Dockerfile and server optimizations remain dedicated to the SM120 server.
 
 Start with [Linux installation](client/docs/INSTALL.md#linux-qemu), [QEMU deployment](deploy/qemu/README.md), and the [acceptance record](deploy/qemu/ACCEPTANCE.md). Phase 1 covers virtual-display desktop capture and QMP input. **QMP/noVNC does not capture an independent passed-through GPU output. Genshin, anti-cheat, GPU game capture, and model gameplay are not validated by desktop tests.** The model endpoint is supplied privately; no server redeployment is required.

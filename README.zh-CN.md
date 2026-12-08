@@ -20,6 +20,8 @@
 
 ## Linux / QEMU client（第一阶段）
 
+本 fork 的 server 与 client 统一在 `main` 开发，原 `codex/dual-model-planner` 分支已合入；构建任一组件均拉取 `main`。
+
 client 现在支持独立的 **Ubuntu 24.04 CPU 容器**，通过 QMP 控制已有 Windows 11 虚拟机；保留原生 Windows 后端。client 使用 `client/` 独立 Dockerfile、构建上下文与忽略规则，根 Dockerfile 和现有 server 优化保持原用途。
 
 见 [Linux 安装](client/docs/INSTALL.zh-CN.md#linux-qemu)、[QEMU 部署](deploy/qemu/README.zh-CN.md)和[实际验收记录](deploy/qemu/ACCEPTANCE.md)。第一阶段覆盖虚拟显示桌面截图与 QMP 键鼠。**QMP/noVNC 不会采集独立的直通 GPU 输出；Windows 桌面验收不代表原神、反作弊、独显游戏取图或模型游戏闭环通过。** 模型地址由私有配置提供，不需要重新部署 server。

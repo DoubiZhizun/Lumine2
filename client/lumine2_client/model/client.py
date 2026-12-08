@@ -230,7 +230,7 @@ class ModelClient:
             raise RuntimeError(f"Server reset failed: {exc}") from exc
 
     def probe_alive(self):
-        """Confirm liveness using fresh, token-free connections, not inference KV."""
+        """Confirm liveness using fresh connections independent of inference."""
         failures = []
         for attempt in range(2):
             try:
@@ -238,9 +238,15 @@ class ModelClient:
                 # or an active request. A probe must share neither of them.
                 with requests.Session() as probe:
                     probe.trust_env = self._session.trust_env
-                    response = probe.get(self.api_url.replace('/v1/chat/completions', '/health'),
-                                         timeout=3, headers={'Connection':'close'})
+                    response = probe.get(self._service_route('/health'), timeout=3,
+                                         headers={'Connection':'close', **self._authorization()},
+                                         allow_redirects=False)
                     try:
+                        if 300 <= response.status_code < 400:
+                            raise requests.HTTPError(
+                                f"Model API returned HTTP {response.status_code}. Redirects are disabled. Use the final endpoint URL.",
+                                response=response,
+                            )
                         response.raise_for_status()
                         if not isinstance(response.json(), dict): raise ValueError('Invalid actor health response')
                     finally: response.close()

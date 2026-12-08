@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-08 — Unified main, GPU identity and endpoint authentication
+
+- Merge `codex/dual-model-planner` into `main`; develop and build both server and client from `main` while retaining the existing GPU OCR packaging and QMP/planner behavior.
+- Pick upstream GPU identity reporting (`e3b26b2`) and endpoint/authentication fixes (`90d88ce`, `2fed72e`, `bc3c228`). Cache the executor device identity at startup and expose it in health/startup logs. Support `--model-api-url`, normalize addresses, preserve proxy mounts, authenticate sibling routes and refuse redirects.
+- Adapt the fork's independent actor health probe to the same routing/authentication rules while preserving fresh connections and one confirmation retry. Verify authenticated proxy-mounted probes and refusal to follow redirects with real local HTTP fixtures.
+- Validation: client 160 tests (157 passed, 3 skipped without PowerShell); Docker `protocol-test` 43 tests (42 passed, 1 skipped without NumPy); targeted CPU identity checks cover selected device, caching, UUID normalization, missing optional fields and health/startup publication. The full torch-based CPU suite was not run because its dependency download stalled. No production CUDA image build, live GPU validation or deployment in this change. Embedding placement and input control remain unchanged.
+- Rollback: previous server main is `4c1bef1`, and the former client branch remains at `8524304`. Existing deployed containers and configurations are untouched; revert the selected feature commits to retain the unified branch layout.
+
 ## 2026-12-07 — QMP 1440p support and bounded overshoot comparison
 
 - Accept 2560×1440 alongside 1920×1080 BGR captures, initialize the observation space from the real frame shape, and reject resolution changes during an active capture. Preserve the 1280×720 model resize, mouse deltas, six slices, timers and capture cadence.
