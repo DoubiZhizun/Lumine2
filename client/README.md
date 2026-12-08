@@ -1,11 +1,15 @@
 <h1 align="center">Lumine2 Client</h1>
-<p align="center">Windows game interaction and real-time evaluation</p>
+<p align="center">Game interaction and real-time evaluation on Windows and Linux</p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 <p align="center"><a href="../README.md">Overview</a> · <a href="#quick-start">Quick start</a> · <a href="docs/INSTALL.md">Installation</a> · <a href="docs/CONFIGURATION.md">Configuration</a> · <a href="../server/README.md">Server</a></p>
 
 Capture the current game screen, request the next action from the model server, and execute the returned keyboard and mouse input. The game keeps running while inference and execution overlap; each step is logged with its result and timing.
 
-An opt-in [dual-model decision assistant](docs/PLANNER.md) adds DeepSeek planning, bounded game memory, authenticated LAN/SSE interaction and correlated evidence. It is implemented for offline validation only; API/game deployment awaits operator credentials and acceptance. Original single-model launches remain available.
+**Requirements:** Windows, or a Linux desktop ([experimental](docs/INSTALL.md#linux)) · Python 3.10+ · An open game · A reachable model server.
+
+An opt-in [dual-model decision assistant](docs/PLANNER.md) adds DeepSeek guidance, bounded game memory, authenticated LAN/SSE interaction and correlated evidence. The actor runs independently and retains its own thinking; original single-model launches remain available.
+
+This fork develops server and client on `main`. Use `--backend windows` for a native Windows desktop, `--backend linux` for the experimental native Linux desktop, and `--backend qmp --target-ready` for a Windows VM. Non-Windows launches still default to QMP for compatibility with existing deployments. Native desktop permission/setup steps do not apply to the QMP container.
 
 ## Linux / QEMU container
 
@@ -21,7 +25,7 @@ client/scripts/client.sh stop
 client/scripts/client.sh remove
 ```
 
-`probe` checks DNS, `/health`, the POST-only chat route and 1920×1080 virtual capture without model reset, inference or input. Start performs the existing server `/reset` as part of a new evaluation session; use a dedicated idle server session. QMP has **manual focus only**: `--target-ready` confirms your visual inspection, and cannot detect later guest focus changes. Stop the client before console input. `--process-name` is available only for the Windows backend; game config process names are not used for QMP focus.
+`probe` checks DNS, `/health`, the POST-only chat route and 1920×1080 virtual capture without model reset, inference or input. Start performs the existing server `/reset` as part of a new evaluation session; use a dedicated idle server session. QMP has **manual focus only**: `--target-ready` confirms your visual inspection, and cannot detect later guest focus changes. Stop the client before console input. `--process-name` is available for native desktop backends; game config process names are not used for QMP focus.
 
 Normal exit, errors and SIGINT/TERM release controlled keys/buttons. A private atomic held-input ledger in `control/` lets reconnect release only client-held inputs, without sending unrelated hotkey releases. SIGKILL or a broken QMP connection cannot guarantee key-up: stop the old process, run `client/scripts/client.sh release`, then inspect the console before reconnecting. The sole-client advisory lock prevents two cooperating clients; it does not arbitrate noVNC or other QMP users. Building/stopping/removing the client never manages the Windows container. QMP temporary frames are removed at exit. The flight recorder keeps up to 3,000 native PPM captures (QMP) or JPEGs (Windows), 108,000 per-slice actions and 24 hours of runtime events; see [logging and incident review](docs/LOGGING.md). No GPU capture backend is delivered in phase 1. See [QEMU](../deploy/qemu/README.md) and [game transfer](../deploy/qemu/GAME-TRANSFER.md).
 
@@ -55,7 +59,7 @@ In **Windows PowerShell**, enter the checkout’s `client/` directory and run:
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Installer steps: **prepare Python → install Client → check the entry point**, with bilingual step comments and progress messages.
+Installer steps: **prepare Python → install Client → check the entry point**, with bilingual step comments and progress messages. On Linux, run `bash install.sh` instead and follow the [Linux notes](docs/INSTALL.md#linux).
 
 Continue after `Client installation complete` appears.
 
@@ -101,6 +105,23 @@ The option takes precedence over `MODEL_API_URL` and `MODEL_BASE_URL` for that i
 
 For a separate Linux server, replace `MODEL_API_URL` in the example with `http://<server-address>:<port>/v1/chat/completions`, matching the server port. See [installation](docs/INSTALL.md) for the full workflow and logs, and [connection settings](docs/CONFIGURATION.md#connection) for connection options.
 
+### Optional adaptive movement handoff
+
+The default handoff uses the existing release-key configuration. To continue a held movement while the next action is pending, merge these settings into your game's configuration.
+
+```json
+{
+  "action_continuity": {"mode": "adaptive", "max_extension_ms": 180, "visual_feedback": true},
+  "games": {
+    "cyberpunk_2077_en": {
+      "action_profile": {"W": "continuous", "A": "continuous", "S": "continuous", "D": "continuous", "Space": "pulse"}
+    }
+  }
+}
+```
+
+Only explicitly profiled `continuous` movement keys can stay held after the last slice. The adaptive timeout defaults to 180 ms and is capped at 250 ms. Replies containing a thought are excluded from the latency estimate and release any continued movement when received. The client logs six-slice completion and the handoff interval separately. [Adaptive handoff settings and log fields](docs/CONFIGURATION.md#adaptive-handoff)
+
 ## 2. Find the Details
 
 | Your task | Documentation |
@@ -120,7 +141,8 @@ The client reads the operating mode from the server; no extra mode flag is neede
 
 ```text
 client/
-├── install.ps1       Environment and dependency setup
+├── install.ps1       Environment and dependency setup (Windows)
+├── install.sh        Environment setup and desktop checks (Linux)
 ├── lumine2_client/
 │   ├── run.py                Real-time evaluation scheduler
 │   ├── cli.py                Arguments, prompt assembly, placeholder replacement and startup
@@ -133,9 +155,14 @@ client/
 │   │   ├── interruptible.py  Interruptible client wrapper; resets once at startup
 │   │   └── action_protocol.py  Action parsing, mouse splitting, key mapping and timing constants
 │   └── env/
-│       ├── game_env.py       Gymnasium wrapper: capture, focus and timed action execution
-│       ├── windows_input.py  Keyboard, mouse buttons, relative movement and scrolling
-│       └── stop_hotkey.py    Ctrl+F12 and the shared stop event
+│       ├── game_env.py         Gymnasium wrapper: capture, focus and timed action execution
+│       ├── stop_hotkey.py      Ctrl+F12 and the shared stop event
+│       ├── windows_desktop.py  Windows: capture, window focus and key state
+│       ├── windows_input.py    Windows: keyboard, mouse buttons, relative movement and scrolling
+│       ├── linux_desktop.py    Linux: window focus, key state and backend entry points
+│       ├── linux_input.py      Linux: uinput virtual keyboard and mouse
+│       ├── linux_capture.py    Linux: portal/PipeWire and X11 capture through GStreamer
+│       └── linux_x11.py        Linux: X11/XWayland window lookup through libX11
 ├── prompts/          Game prompts and mode endings
 ├── config.json       User configuration
 ├── docs/             Installation and configuration
@@ -143,7 +170,7 @@ client/
 └── run.py            Python command-line entry
 ```
 
-Dependencies flow from `run` → `cli` → `config` / `model` / `env`. `lumine2_client/model/action_protocol.py` is shared by `run`, `cli`, `config` and `model`, and defines the prompt-aligned `OBS_FPS`, `ACTION_FPS` and `NUM_CHUNK` timing constants. `env` does not depend on the other project modules. `game_env.py` includes the high-precision `ActionTimer`.
+Dependencies flow from `run` → `cli` → `config` / `model` / `env`. `lumine2_client/model/action_protocol.py` is shared by `run`, `cli`, `config` and `model`, and defines the prompt-aligned `OBS_FPS`, `ACTION_FPS` and `NUM_CHUNK` timing constants. `env` does not depend on the other project modules; `env/__init__.py` selects the Windows or Linux backend. `game_env.py` includes the high-precision `ActionTimer`.
 
 After restructuring the package or changing its command entry point, rerun `python -m pip install -e .`.
 

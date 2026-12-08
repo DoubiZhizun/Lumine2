@@ -11,7 +11,7 @@ API、提示词、5 FPS 观察、30 Hz 动作、六片协议、BGR 帧和 1280×
 
 | 参数 / 环境变量 | 含义 |
 |---|---|
-| `--backend windows\|qmp` / `LUMINE_BACKEND` | Windows 默认原生后端，Linux 默认 QMP |
+| `--backend windows\|linux\|qmp` / `LUMINE_BACKEND` | Windows 默认原生后端，Linux 默认 QMP |
 | `--qmp-socket` / `QEMU_QMP_SOCKET` | 可信 Unix QMP socket，默认 `/control/qmp.sock` |
 | `--frame-dir` / `QEMU_FRAME_DIR` | client 内帧共享目录，默认 `/frames` |
 | `--guest-frame-dir` / `QEMU_GUEST_FRAME_DIR` | QEMU 容器内同一帧目录，默认 `/frames`，不是 Windows 客体路径 |
@@ -21,7 +21,7 @@ API、提示词、5 FPS 观察、30 Hz 动作、六片协议、BGR 帧和 1280×
 | `--record-frames` | 额外内嵌预处理帧；默认已尽力另存原生截图，QMP 使用 PPM |
 | `--execution-data-path /logs/name.jsonl` | 额外兼容 JSONL 导出，不受自动清理管理；默认使用 /logs/flight |
 
-`--process-name` 与 game 进程配置仅用于 Windows 原生后端焦点，QMP 不查找或聚焦客体进程。人工操作、全屏切换、登录或 UAC 窗口前停止 client。VM 暂停、截图缺失/过期、尺寸错误或采集错误会拒绝自动动作；人工确认仍是必要前提。相对鼠标与滚轮**格数**保持原动作协议，QMP 滚轮按钮成对按下/释放，不新增第二套动作调度。
+`--process-name` 与 game 进程配置用于原生桌面后端焦点，QMP 不查找或聚焦客体进程。人工操作、全屏切换、登录或 UAC 窗口前停止 client。VM 暂停、截图缺失/过期、尺寸错误或采集错误会拒绝自动动作；人工确认仍是必要前提。相对鼠标与滚轮**格数**保持原动作协议，QMP 滚轮按钮成对按下/释放，不新增第二套动作调度。
 
 原始 QMP 拥有完整 VM 控制能力，仅挂给可信 client，不对 TCP 暴露 QMP/QGA。建议锁不约束其他工具，SIGKILL、QMP 断连或宿主故障仍需人工释放与恢复。QMP/noVNC 只捕获虚拟显卡。游戏若实际呈现在同一虚拟屏并已现场确认，可控制这个可见画面；[当前原神短测](../../deploy/qemu/ACCEPTANCE.md)不代表独立NVIDIA输出采集或长期游戏兼容性。
 
@@ -96,6 +96,8 @@ QMP后台按名义动作频率持续采集（默认30Hz），观察时只复制�
   </tbody>
 </table>
 
+在 Linux 上，设置 `POINTER_CONFINE=0` 可停止把虚拟指针限制在所选游戏窗口内。
+
 采样参数（temperature、top-p）由服务端配置。服务需要提供所选推理地址及对应的 `/health`、`/reset`，并在 `/health` 中返回上下文与思考配置。[Lumine API](../../server/docs/API.zh-CN.md)
 
 <a id="games"></a>
@@ -141,7 +143,7 @@ QMP后台按名义动作频率持续采集（默认30Hz），观察时只复制�
 
 优先级：命令行参数（`--instruction`、`--process-name`）> `games.<游戏>` > 顶层。`games` 可以省略；它的键必须与 `prompts/games/` 下的文件名完全一致（不含 `.txt`，`_cn` / `_en` 后缀也要一致，中英文版为独立条目）。名字对不上时只打印警告，该游戏使用顶层默认值。
 
-`process_name` 是任务管理器“详细信息”里的 exe 名，同一游戏的不同版本可能不同，例如原神国服为 `YuanShen.exe`、国际服为 `GenshinImpact.exe`。填写后游戏必须已经打开，否则启动时报错找不到窗口。示例：
+`process_name` 是任务管理器“详细信息”里的 exe 名，同一游戏的不同版本可能不同，例如原神国服为 `YuanShen.exe`、国际服为 `GenshinImpact.exe`。填写后游戏必须已经打开，否则启动时报错找不到窗口。在 Linux 上，Proton/Wine 游戏沿用同一个 Windows exe 名，原生游戏则填写其二进制文件名，见 [Linux 说明](INSTALL.zh-CN.md#linux)。示例：
 
 ```json
 {
@@ -158,6 +160,24 @@ QMP后台按名义动作频率持续采集（默认30Hz），观察时只复制�
 交接按键（`default_handoff_release_keys` / `handoff_release_keys`）：一批动作执行完、下一批还在推理时，这些按键会立即松开（一般填移动键，避免角色继续走）；其他仍按住的按键最多再保持 100 ms，等下一批接手。下一批已经推理好时，不会提前松开任何按键。按键名与模型动作协议相同（见 `lumine2_client/model/action_protocol.py` 的 `FORMAT_MAPPING`，不区分大小写），例如 `Up`、`Shift`、`Space`、`LB`。
 
 配置项名写错、类型不对或按键名不支持时，启动时会直接报错。
+
+<a id="adaptive-handoff"></a>
+
+### 自适应移动续接
+
+在 `config.json` 顶层将 `action_continuity.mode` 设为 `adaptive`，并在对应的 `games.<game>` 中配置 `action_profile`，即可启用。默认模式 `default` 沿用上面的批次交接按键。动作配置为空时不会自适应延长任何按键。
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `action_continuity.max_extension_ms` | `180` | 0 至 250 的整数。续接最晚在最后一片结束后的设定时限或预测动作回复时刻停止，以较早者为准。设为 0 可跳过续接等待。 |
+| `action_continuity.visual_feedback` | `true` | 检查现有捕获画面是否显示持续运动，遇到场景突变或停滞时松键。开启或关闭都要求画面仍然新鲜，且前台窗口没有变化。 |
+| `games.<game>.action_profile` | `{}` | 将动作协议中的按键映射为 `continuous`、`pulse`、`model_timed`、`relative_motion` 或 `unknown`。只有明确标记为 `continuous` 的键盘移动键可以续接。 |
+
+续接只保持最后两片动作都包含且仍按住的移动键。其他输入遵循模型时序。收到停止指令、失去焦点、超时、请求失败或收到不兼容的回复时会松键。带内联思考的回复不参与动作延迟估计，收到后松开续接的移动键。
+
+比较不同模式时，用 `action_slices_finished_monotonic` 或 `action_slices_duration_ms` 统计模型六片动作的执行时间。`action_overrun_ms` 也按六片动作计算。`action_finished_monotonic` 标记包含交接在内的工作线程返回时间。自适应续接时长和结束原因记录在 `action_continuity` 中。
+
+QMP 使用同一套可选延续调度，输入始终只发给客体。其焦点标识是人工确认的 VM 会话，不代表已读取客体前台窗口；延续期间只读最近成功的 VM 状态与后台新帧，不新增同步 QMP 查询。人工操作控制台前仍须停 client；QMP 无法检测客体随后切换窗口。规划器暂停、原生鼠标接管也会结束持键。
 
 <a id="command-line"></a>
 
@@ -208,6 +228,21 @@ QMP后台按名义动作频率持续采集（默认30Hz），观察时只复制�
       <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
     </tr>
     <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--frame-size</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">模型输入最大分辨率 <code>WxH</code>（如 <code>960x540</code>）或 <code>auto</code>（上限 <code>1920x1080</code>）；小于该尺寸的裁剪窗口不会放大。会覆盖环境变量 <code>LUMINE_FRAME_SIZE</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>1280x720</code></td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--no-crop-window</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">截取整个显示器画面，而不是自动裁剪到当前游戏窗口客户区。仅限 Windows；Linux 始终捕获整个显示器</td>
+      <td valign="top" style="overflow-wrap: anywhere;">关闭</td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--user-mouse-pause-ms</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">可选：检测到用户物理移动/点击鼠标后暂停代理 N 毫秒（忽略程序注入的 <code>SendInput</code>）；<code>0</code> 表示禁用，启用时推荐 <code>750</code>。仅限 Windows</td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
+    </tr>
+    <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--execution-data-path</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">额外兼容 JSONL 导出路径</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>None (managed flight recorder)</code></td>
@@ -220,7 +255,7 @@ QMP后台按名义动作频率持续采集（默认30Hz），观察时只复制�
   </tbody>
 </table>
 
-截图截的是整块显示器，不是单个窗口；多块屏幕时用 `--monitor-index` 选游戏所在的那块（编号顺序由 Windows 决定，通常 1 是主显示器）。
+截图截的是整块显示器，不是单个窗口；多块屏幕时用 `--monitor-index` 选游戏所在的那块（编号顺序由 Windows 决定，通常 1 是主显示器）。在 Linux 上，Wayland 会话在屏幕共享对话框中选择显示器，`--monitor-index` 不起作用；X11 会话中主显示器编号为 1。
 
 <a id="modes"></a>
 

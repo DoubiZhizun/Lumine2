@@ -159,7 +159,7 @@ class BackendTests(unittest.TestCase):
     def test_stop_signals_cancel_blocked_http_and_restore_handlers(self):
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous=signal.getsignal(signum)
-            with StopController() as stop:
+            with StopController(desktop_hotkey=False) as stop:
                 timer=threading.Timer(.05,lambda:os.kill(os.getpid(),signum));timer.start()
                 started=time.monotonic()
                 with self.assertRaises(KeyboardInterrupt): stop.call(time.sleep,2)

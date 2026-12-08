@@ -41,13 +41,16 @@ class PipelineTests(unittest.TestCase):
                 events.append(('observe_ready',index))
                 return object(),{'observation_frame_id':index,'observation_age_ms':0,
                                  'observation_captured_at_unix':time.time()}
-            def step(self,action,*,keep_inputs=None):
+            def step(self,action,*,keep_inputs=None,on_slice=None,on_batch_complete=None):
                 index=action[0][0][0]
                 if index<2:case.assertIn(('observe_ready',index+1),events)
                 events.append(('action_started',index));action_started[index].set()
                 if index<2:case.assertTrue(infer_started[index+1].wait(1))
                 time.sleep(.005)
                 action_done[index].set();events.append(('action_done',index))
+                if on_slice is not None:
+                    for slice_action in action:on_slice(slice_action)
+                if on_batch_complete is not None:on_batch_complete()
 
         def infer(model,frame,instruction,system,index,*args):
             events.append(('infer_started',index));infer_started[index].set()

@@ -198,6 +198,7 @@ class QMPGameEnv(GeneralGameEnv):
             self._pointer = QMPRelativePointer(self.qmp, Path(qmp_socket).parent / 'lumine-pointer-owner.json')
             self._pointer.acquire()
             self.inputs.release_all()
+            kwargs['crop_to_window'] = False
             super().__init__(**kwargs)
         except BaseException:
             try:
@@ -341,13 +342,30 @@ class QMPGameEnv(GeneralGameEnv):
         self._check_stop()
         return False  # Operator confirmed foreground; QMP cannot inspect guest HWNDs.
 
+    def continuity_focus(self):
+        """Read the manual target's recent status without a blocking QMP RPC."""
+        from lumine2_client.env.action_continuity import MAX_EXTENSION_MS
+        age = time.monotonic() - getattr(self, '_status_checked_at', float('-inf'))
+        if (self._closed_qmp or self.stop_event.is_set() or self.capture_error is not None
+                or not getattr(self, '_status_running', False)
+                or not 0 <= age <= MAX_EXTENSION_MS / 1000 + self.action_duration):
+            return None
+        return ('qmp', self._frame_name)
+
+    def _confine_pointer(self):
+        pass  # The host desktop is unrelated to the guest input target.
+
+    def _crop_frame_to_window(self, frame):
+        return frame  # Host Win32/X11 windows never describe the guest display.
+
     def _assert_game_focus(self):
         self._check_stop()
         # One status round trip per action slice is sufficient; focus checks
         # also run before each press/move and must not multiply QMP latency.
         now = time.monotonic()
         if now - getattr(self, '_status_checked_at', float('-inf')) >= self.action_duration:
-            if not self.qmp.call('query-status')['running']:
+            self._status_running = self.qmp.call('query-status')['running']
+            if not self._status_running:
                 raise RuntimeError('VM paused or stopped; refusing input')
             self._status_checked_at = now
         if self.capture_error:

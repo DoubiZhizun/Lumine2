@@ -1,11 +1,15 @@
 <h1 align="center">Lumine2 Client</h1>
-<p align="center">Windows 游戏交互与实时评测</p>
+<p align="center">Windows 与 Linux 上的游戏交互与实时评测</p>
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 <p align="center"><a href="../README.zh-CN.md">项目总览</a> · <a href="#quick-start">快速开始</a> · <a href="docs/INSTALL.zh-CN.md">安装指南</a> · <a href="docs/CONFIGURATION.zh-CN.md">配置附录</a> · <a href="../server/README.zh-CN.md">服务端</a></p>
 
 捕获当前游戏画面，向模型服务发送请求，再执行返回的键鼠动作。游戏持续运行，推理与动作执行并行，客户端记录每一步的结果与时间。
 
-新增可选[双模型决策助手](docs/PLANNER.zh-CN.md)：DeepSeek 负责规划、记忆和局域网交流，Lumine2 强制只输出动作，日志按轮次跨模型关联。当前仅离线验证，等待用户提供 API key 后部署验收；原单模型入口保留。
+**运行环境：** Windows 或 Linux 桌面（[实验性](docs/INSTALL.zh-CN.md#linux)） · Python 3.10+ · 已启动的游戏 · 可访问的模型服务。
+
+可选[双模型决策助手](docs/PLANNER.zh-CN.md)：DeepSeek 负责高层指导、记忆和局域网交流，Lumine2 独立运行并保留自身思考，日志按轮次跨模型关联；原单模型入口保留。
+
+本 fork 的 server/client 均在 `main` 开发。原生 Windows 使用 `--backend windows`，实验性原生 Linux 桌面使用 `--backend linux`，Windows VM 使用 `--backend qmp --target-ready`。为兼容既有部署，非 Windows 启动仍默认 QMP；原生桌面的权限和初始化步骤不适用于 QMP 容器。
 
 **运行环境：** 原生 Windows / Linux QEMU 控制端 · Python 3.10+（Ubuntu 容器 3.12）· 已启动的目标 · 可访问的模型服务。
 
@@ -55,7 +59,7 @@ QMP与Windows均先完成本轮观察，再派发上一轮返回的动作；推�
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-脚本步骤：**准备 Python 环境 → 安装客户端 → 检查启动入口**，各步注释与进度提示均为中英文对照。
+脚本步骤：**准备 Python 环境 → 安装客户端 → 检查启动入口**，各步注释与进度提示均为中英文对照。在 Linux 上请改为执行 `bash install.sh`，并参阅 [Linux 说明](docs/INSTALL.zh-CN.md#linux)。
 
 看到 `Client installation complete` 后，进入下一步。
 
@@ -101,6 +105,23 @@ python run.py --game cyberpunk_2077_en --model-api-url http://127.0.0.1:8765
 
 分机部署时，将示例中的 `MODEL_API_URL` 替换为 `http://<服务器地址>:<端口>/v1/chat/completions`，端口须与 Server 一致。完整流程与日志说明见[安装指南](docs/INSTALL.zh-CN.md)，连接参数见[配置附录](docs/CONFIGURATION.zh-CN.md#connection)。
 
+### 可选的自适应移动续接
+
+默认沿用已有的批次松键配置。若希望在等待下一批动作时短暂保持已按住的移动键，可把以下设置合并到现有配置中。
+
+```json
+{
+  "action_continuity": {"mode": "adaptive", "max_extension_ms": 180, "visual_feedback": true},
+  "games": {
+    "cyberpunk_2077_en": {
+      "action_profile": {"W": "continuous", "A": "continuous", "S": "continuous", "D": "continuous", "Space": "pulse"}
+    }
+  }
+}
+```
+
+只有明确标记为 `continuous` 的移动键可在最后一片动作执行完后继续保持。自适应等待默认 180 ms，硬上限 250 ms。带思考的回复不计入动作延迟估计，收到这类回复后会松开续接的移动键。日志分别记录六片动作的完成时间和续接时长。[自适应续接设置和日志字段](docs/CONFIGURATION.zh-CN.md#adaptive-handoff)
+
 ## 2. 按需查阅
 
 | 需要做什么 | 文档 |
@@ -120,7 +141,8 @@ python run.py --game cyberpunk_2077_en --model-api-url http://127.0.0.1:8765
 
 ```text
 client/
-├── install.ps1       环境与依赖安装
+├── install.ps1       环境与依赖安装（Windows）
+├── install.sh        环境安装与桌面环境检查（Linux）
 ├── lumine2_client/
 │   ├── run.py            入口：实时评测调度循环
 │   ├── cli.py            命令行参数、提示词加载与占位符替换、启动流程
@@ -133,9 +155,14 @@ client/
 │   │   ├── interruptible.py  模型客户端的包装：按 Ctrl+F12 可中断请求，启动时只 reset 一次
 │   │   └── action_protocol.py  模型动作格式：动作解析、鼠标拆分、按键名映射、与提示词一致的时序常量（OBS_FPS、ACTION_FPS、NUM_CHUNK）
 │   └── env/
-│       ├── game_env.py   Gymnasium 封装：截图、窗口焦点、动作执行（含高精度 ActionTimer）
-│       ├── windows_input.py  按键、鼠标按钮、相对移动和滚轮输入
-│       └── stop_hotkey.py    Ctrl+F12 停止热键，以及各线程共用的停止事件
+│       ├── game_env.py         Gymnasium 封装：截图、窗口焦点、动作执行（含高精度 ActionTimer）
+│       ├── stop_hotkey.py      Ctrl+F12 停止热键，以及各线程共用的停止事件
+│       ├── windows_desktop.py  Windows：截图、窗口焦点与按键状态
+│       ├── windows_input.py    Windows：按键、鼠标按钮、相对移动和滚轮输入
+│       ├── linux_desktop.py    Linux：窗口焦点、按键状态与后端入口
+│       ├── linux_input.py      Linux：uinput 虚拟键盘和鼠标
+│       ├── linux_capture.py    Linux：经 GStreamer 的 portal/PipeWire 与 X11 截图
+│       └── linux_x11.py        Linux：经 libX11 查找 X11/XWayland 窗口
 ├── prompts/          游戏提示词与模式结尾
 ├── config.json       用户配置
 ├── docs/             安装与配置指南
@@ -143,7 +170,7 @@ client/
 └── run.py            Python 命令行入口
 ```
 
-依赖方向为 `run` → `cli` → `config` / `model` / `env`；`lumine2_client/model/action_protocol.py` 被 `run`、`cli`、`config`、`model` 共用；`env` 不依赖其他模块。
+依赖方向为 `run` → `cli` → `config` / `model` / `env`；`lumine2_client/model/action_protocol.py` 被 `run`、`cli`、`config`、`model` 共用，并定义与提示词一致的 `OBS_FPS`、`ACTION_FPS` 和 `NUM_CHUNK` 时序常量；`env` 不依赖其他模块，由 `env/__init__.py` 选择 Windows 或 Linux 后端。`game_env.py` 包含高精度的 `ActionTimer`。
 
 修改包结构或命令行入口后，请重新执行 `python -m pip install -e .`。
 

@@ -11,7 +11,7 @@ The model API, prompts, 5 FPS observations, 30 Hz actions, six slices, BGR frame
 
 | Option / environment | Meaning |
 |---|---|
-| `--backend windows\|qmp` / `LUMINE_BACKEND` | Defaults to native Windows on Windows, QMP on Linux |
+| `--backend windows\|linux\|qmp` / `LUMINE_BACKEND` | Defaults to native Windows on Windows, QMP on Linux; select `linux` explicitly for a native Linux desktop |
 | `--qmp-socket` / `QEMU_QMP_SOCKET` | Trusted Unix QMP socket, default `/control/qmp.sock` |
 | `--frame-dir` / `QEMU_FRAME_DIR` | Client view of the dedicated frame directory, default `/frames` |
 | `--guest-frame-dir` / `QEMU_GUEST_FRAME_DIR` | QEMU container view of the same directory, default `/frames`; this is not a Windows guest path |
@@ -96,6 +96,8 @@ When `MODEL_API_KEY` is set, the client sends a bearer credential on health, res
   </tbody>
 </table>
 
+On Linux, `POINTER_CONFINE=0` disables keeping the virtual pointer inside the selected game window.
+
 The service configures temperature and top-p. It must expose the selected chat endpoint and its companion `/health` and `/reset` routes, with context and reasoning settings reported by `/health`. [Lumine API](../../server/docs/API.md)
 
 <a id="games"></a>
@@ -141,7 +143,7 @@ The configuration file is required. It defaults to `config.json` in `client/`; u
 
 Precedence is **CLI arguments** (`--instruction`, `--process-name`) **> per-game settings > top-level settings**. The `games` object is optional. Its keys must exactly match prompt filenames in `prompts/games/` without `.txt`, including the `_cn` / `_en` suffix; the English version is a separate game entry. Unmatched names produce a warning, and the game uses the top-level defaults.
 
-`process_name` is the executable name shown in Task Manager's Details tab. It can differ between releases: the Chinese Genshin Impact client uses `YuanShen.exe`, while the international client uses `GenshinImpact.exe`. If a process name is configured, the game must already be running; otherwise startup fails because no matching window is found.
+`process_name` is the executable name shown in Task Manager's Details tab. It can differ between releases: the Chinese Genshin Impact client uses `YuanShen.exe`, while the international client uses `GenshinImpact.exe`. If a process name is configured, the game must already be running; otherwise startup fails because no matching window is found. On Linux, a Proton/Wine game keeps the same Windows executable name, and a native game uses the name of its binary; see the [Linux notes](INSTALL.md#linux).
 
 ```json
 {
@@ -158,6 +160,24 @@ Precedence is **CLI arguments** (`--instruction`, `--process-name`) **> per-game
 **Batch-handoff keys** (`default_handoff_release_keys` / `handoff_release_keys`): if an action batch finishes while the next batch is still being inferred, these keys are released immediately. Movement keys are typical choices to prevent continued movement. Other held keys remain pressed for up to another 100 ms while awaiting the next batch. If the next batch is already ready, no keys are released early.
 
 Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` and are case-insensitive, for example `Up`, `Shift`, `Space` and `LB`. Unknown settings, incorrect types and unsupported key names cause startup errors.
+
+<a id="adaptive-handoff"></a>
+
+### Adaptive movement handoff
+
+Set `action_continuity.mode` to `adaptive` at the top level of `config.json` and assign an `action_profile` under `games.<game>` to opt in. The default `mode` is `default`, which uses the batch-handoff keys above. An empty action profile allows no adaptive holds.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `action_continuity.max_extension_ms` | `180` | Integer from 0 to 250. The hold ends at the earlier of this limit from the last slice and the predicted action reply time. Set 0 to skip the adaptive wait. |
+| `action_continuity.visual_feedback` | `true` | Require evidence of motion in the existing capture and release on a scene change or a stall. A fresh frame and unchanged foreground window are required in either setting. |
+| `games.<game>.action_profile` | `{}` | Map protocol key names to `continuous`, `pulse`, `model_timed`, `relative_motion`, or `unknown`. Only keyboard movement explicitly marked `continuous` can be extended. |
+
+An extension can hold a movement key only when it is still down and present in both final slices. Other inputs follow model timing. A stop, focus loss, expired deadline, failed request, or incompatible reply ends the hold. The client excludes replies with an inline thought from the action latency estimate and releases held movement when it receives one.
+
+For comparisons across modes, use `action_slices_finished_monotonic` or `action_slices_duration_ms` for the six model slices. `action_overrun_ms` uses the slice duration. `action_finished_monotonic` marks worker return after any handoff. Adaptive logs record the held duration and reason under `action_continuity`.
+
+QMP uses the same adaptive scheduler and exclusively sends input to the guest. Its focus identity represents the manually confirmed VM session, not the guest foreground window. Handoff checks read the recent successful VM status and background captures without adding synchronous QMP queries. Stop before manual console input; QMP cannot detect a later guest window focus change. Planner pause and native mouse takeover also end any hold.
 
 <a id="command-line"></a>
 
@@ -208,6 +228,21 @@ Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` a
       <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
     </tr>
     <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--frame-size</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Maximum model input resolution <code>WxH</code> (e.g. <code>960x540</code>) or <code>auto</code> (capped at <code>1920x1080</code>); smaller cropped windows are never upscaled. Overrides <code>LUMINE_FRAME_SIZE</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>1280x720</code></td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--no-crop-window</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Capture the full monitor instead of cropping to the focused game window client area. Windows only; Linux always captures the full monitor</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Off</td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--user-mouse-pause-ms</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Opt-in: pause agent for N ms after physical user mouse input (ignores injected <code>SendInput</code>); <code>0</code> disables, try <code>750</code> when enabling. Windows only</td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
+    </tr>
+    <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--execution-data-path</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">Additional legacy JSONL export path</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>None (managed flight recorder)</code></td>
@@ -220,7 +255,7 @@ Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` a
   </tbody>
 </table>
 
-Capture covers an entire display, not a single window. With multiple displays, use `--monitor-index` to select the one containing the game. Windows determines the numbering; display 1 is usually the primary display.
+Capture covers an entire display, not a single window. With multiple displays, use `--monitor-index` to select the one containing the game. Windows determines the numbering; display 1 is usually the primary display. On Linux, a Wayland session lets you pick the display in its screen-sharing dialog and ignores `--monitor-index`; an X11 session numbers the primary display 1.
 
 <a id="modes"></a>
 

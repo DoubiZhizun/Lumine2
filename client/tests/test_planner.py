@@ -378,7 +378,7 @@ class PlannerTests(unittest.TestCase):
             active_keys = {'w'}
             released = False
             def _execute_no_op_action(self): self.active_keys.clear(); self.released = True
-            def step(self, action, keep_inputs=None):
+            def step(self, action, keep_inputs=None, on_slice=None, on_batch_complete=None):
                 self.control_guard()
                 h.pause()
                 self.control_guard()

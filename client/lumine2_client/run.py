@@ -34,10 +34,13 @@ class RetryBackoff:
         return max(0.0, self.deadline - time.perf_counter())
 
 
-def _execute_batch(game, action, timing, release_keys, next_response=None, control_guard=None):
+def _execute_batch(game, action, timing, release_keys, next_response=None, control_guard=None, *, continuity=None,
+                   next_requested_at=0.0, predicted_latency=0.0):
     from lumine2_client.planner.learning import new_receipt
-    game.batch_receipt = timing['input_receipt'] = new_receipt()
+    game.batch_receipt = timing["input_receipt"] = new_receipt()
+
     def successor_ready():
+        game._check_realtime_input()
         # While the next batch is still being inferred, release_keys (movement,
         # from config.json) stop at the boundary. Other held inputs may bridge a
         # short inference delay, without replaying mouse movement or actions.
@@ -65,37 +68,74 @@ def _execute_batch(game, action, timing, release_keys, next_response=None, contr
         _, next_action, record = next_response.result()
         return bool(next_action) and "error" not in record and not game.stop_event.is_set()
 
-    timing.update(action_started_at_unix=time.time(), action_started_monotonic=time.perf_counter())
+    batch_finished_at = None
+
+    def batch_completed():
+        nonlocal batch_finished_at
+        batch_finished_at = time.monotonic()
+        finished = time.perf_counter()
+        duration_ms = (finished - timing["action_started_monotonic"]) * 1000
+        timing.update(action_slices_finished_at_unix=time.time(), action_slices_finished_monotonic=finished,
+                      action_slices_duration_ms=duration_ms,
+                      action_overrun_ms=max(0.0, duration_ms - timing["action_target_duration_ms"]))
+
+    handoff = successor_ready
+    on_slice = None
+    if continuity is not None:
+        focus = game.continuity_focus()
+        observation = game.continuity_observation(continuity.settings.visual_feedback)
+        trace = {"model_frames": action, "executed_frames": [], "extension": None,
+                 "predicted_latency_ms": predicted_latency * 1000,
+                 "next_request_monotonic": next_requested_at if next_response is not None else None,
+                 "observation_monotonic": observation.captured_at if observation is not None else None,
+                 "reason": "action_interrupted"}
+        timing["action_continuity"] = trace
+        on_slice = trace["executed_frames"].append
+
+        def adaptive_handoff():
+            return continuity.handoff(game, action, next_response, next_requested_at, predicted_latency,
+                                      focus, observation, trace, batch_finished_at=batch_finished_at)
+
+        handoff = adaptive_handoff
+
+    timing.update(action_started_at_unix=time.time(), action_started_monotonic=time.perf_counter(),
+                  action_target_duration_ms=len(action) * game.action_duration * 1000)
     game._log_observation_index = timing.get('observation_index')
     game._log_slice_index = 0
     previous_guard = getattr(game, 'control_guard', None)
     game.control_guard = control_guard
     try:
         try:
-            if control_guard is not None: control_guard()
-            game.step(action, keep_inputs=successor_ready)
+            if control_guard is not None:
+                control_guard()
+            game.step(action, keep_inputs=handoff, on_slice=on_slice, on_batch_complete=batch_completed)
         except Exception as exc:
             from lumine2_client.planner.protocol import PlanUnavailable
-            if not isinstance(exc, PlanUnavailable): raise
+            if not isinstance(exc, PlanUnavailable):
+                raise
             game._execute_no_op_action()
             timing['control_interrupted'] = True
     finally:
         game.batch_receipt = None
         game.control_guard = previous_guard
         timing.update(action_finished_at_unix=time.time(), action_finished_monotonic=time.perf_counter())
-        timing["action_target_duration_ms"] = len(action) * game.action_duration * 1000
-        timing["action_overrun_ms"] = max(0, (
-            timing["action_finished_monotonic"] - timing["action_started_monotonic"]
-        ) * 1000 - timing["action_target_duration_ms"])
 
 
 def run_loop(game, model_client, args, fout, *, system_prompt):
+    from lumine2_client.env.action_continuity import ActionContinuity, ContinuitySettings, LatencyEstimate
+    from lumine2_client.env.mouse_guard import UserMouseGuard
     from lumine2_client.model.action_protocol import parse_output
     from lumine2_client.model.inference import infer_action, error_details, process_frame, cancelled_record
 
     instruction = args.instruction
     diagnostics = getattr(args, 'runtime_log', None)
     planner = getattr(args, 'planner', None)
+    settings = getattr(args, "action_continuity", ContinuitySettings())
+    continuity = ActionContinuity(settings, args.action_profile) if settings.mode == "adaptive" else None
+    latency = LatencyEstimate() if continuity is not None else None
+    requested_at = 0.0
+    mouse_guard = UserMouseGuard(pause_seconds=max(0.0, float(getattr(args, "user_mouse_pause_ms", 0)) / 1000))
+    mouse_paused = False
 
     inference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-inference")
     action_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-action")
@@ -149,7 +189,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                             index, process_frame, parse_output, **options)
 
     def submit_observation():
-        nonlocal requests, pending_started
+        nonlocal requests, pending_started, requested_at
         pending_started = time.monotonic()
         # Establish identity BEFORE capture can fail (also on native Windows).
         observations[requests] = dict(observation_started_at_unix=time.time(), instruction=instruction)
@@ -158,6 +198,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         # QMP transport latency remains capture cost; do not hide it by racing
         # new input against the screenshot or shortening the action slices.
         obs = capture_observation(requests)
+        requested_at = time.monotonic()
         future = inference_executor.submit(infer_current, obs, requests)
         requests += 1
         return future
@@ -177,6 +218,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             active_record.update(active_timing)
             if "action_started_monotonic" in active_timing:
                 active_record["action_started_elapsed_ms"] = (active_timing["action_started_monotonic"] - started) * 1000
+            if "action_slices_finished_monotonic" in active_timing:
+                active_record["action_slices_finished_elapsed_ms"] = (active_timing["action_slices_finished_monotonic"] - started) * 1000
             if "action_finished_monotonic" in active_timing:
                 active_record["action_finished_elapsed_ms"] = (active_timing["action_finished_monotonic"] - started) * 1000
             emit(diagnostics, 'action_finished',
@@ -190,6 +233,9 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
 
     def collect_response(future):
         thought, action, record = future.result()
+        if latency is not None:
+            latency.observe(record.get("inference_latency_ms", 0.0) / 1000,
+                            reasoning_emitted=record.get("reasoning_emitted", False))
         received_at = record.get("response_received_monotonic")
         if received_at is None:
             received_at = record["inference_finished_monotonic"]
@@ -205,6 +251,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         return thought, action, record
 
     try:
+        mouse_guard.__enter__()
         model_client.reset()
         game.reset()
         pending = submit_observation()
@@ -218,6 +265,41 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                     planner.check()
             if diagnostics is not None:
                 diagnostics.check()
+            if mouse_guard.is_paused():
+                if not mouse_paused:
+                    print("Physical mouse takeover: releasing inputs and waiting for idle.", flush=True)
+                    mouse_paused = True
+                if executing is not None:
+                    wait((executing,), timeout=0.02)
+                    if executing.done():
+                        collect_action()
+                        executing = None
+                        active_record = None
+                if executing is None:
+                    game._execute_no_op_action()
+                if queued is not None:
+                    queued[1]["action_status"] = "mouse_takeover_discarded"
+                    queued = None
+                if pending is not None and pending.done():
+                    _, _, paused_record = collect_response(pending)
+                    paused_record["action_status"] = "mouse_takeover_discarded"
+                    pending = None
+                flush_records()
+                game._wait(0.02)
+                continue
+            if mouse_paused:
+                # Any response sampled before takeover must finish and be discarded
+                # before a new observation can become executable.
+                if pending is not None:
+                    if not pending.done():
+                        game._wait(0.02)
+                        continue
+                    _, _, paused_record = collect_response(pending)
+                    paused_record["action_status"] = "mouse_takeover_discarded"
+                    pending = None
+                mouse_paused = False
+                print("Physical mouse idle: resuming with a fresh observation.", flush=True)
+
             if executing is not None and executing.done():
                 collect_action()
                 executing = None
@@ -308,10 +390,17 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                     continue
                 game._check_stop()
                 active_timing = {'observation_index': active_record['observation_index']}
+                def control_guard(snapshot=active_record.get('planner')):
+                    if mouse_guard.is_paused():
+                        from lumine2_client.planner.protocol import PlanUnavailable
+                        raise PlanUnavailable('Physical mouse takeover')
+                    if planner is not None:
+                        planner.guard(snapshot)
+                handoff = {} if latency is None else dict(continuity=continuity, next_requested_at=requested_at,
+                                                         predicted_latency=latency.seconds)
                 executing = action_executor.submit(
                     _execute_batch, game, action, active_timing,
-                    args.handoff_release_keys, pending,
-                    (lambda snapshot=active_record.get('planner'): planner.guard(snapshot)) if planner is not None else None)
+                    args.handoff_release_keys, pending, control_guard, **handoff)
                 active_record["action_status"] = "executing"
                 emit(diagnostics, 'action_started', observation_index=active_record['observation_index'])
 
@@ -403,6 +492,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                 record["action_status"] = "discarded"
         cleanup('step_records', flush_records)
         cleanup('step_log', logger.close)
+        cleanup('mouse_guard', lambda: mouse_guard.__exit__(None, None, None))
         if primary_error is None and cleanup_errors:
             raise cleanup_errors[0]
 
