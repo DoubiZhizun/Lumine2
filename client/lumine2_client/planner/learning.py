@@ -1,7 +1,7 @@
 """Actor role and diagnostic input receipts; no game-outcome attribution."""
 
 GOAL_MARKER = "{{LUMINE_CURRENT_SUBGOAL}}"
-FOLLOW_INSTRUCTIONS = "根据实时画面和已有上下文持续自主操作，遵循外部注入的最新指示，自行处理避障、脱困及当前场景中的局部问题，并判断下一步行动。"
+FOLLOW_INSTRUCTIONS = "根据实时画面和已有上下文持续自主操作，优先遵守用户总目标和约束。外部注入的指导用于理解阶段目标、前置条件或澄清文字与情境；具体路线、避障、攀爬、战斗、按键及操作时机由我依据当前画面自行决定，不机械照搬过时的局部建议。若确实看不懂文字、条件或情况，或多次尝试后发现无法解释的矛盾，可在自主思考中简短说清困惑及看到的依据；正常推进不必额外报告，不必每帧思考，也不等待答复才继续操作。"
 
 
 def applied_slice(receipt, mouse, keys):

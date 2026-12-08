@@ -196,9 +196,9 @@ class OCRStatefulThinkingTests(unittest.TestCase):
             self.assertNotIn('PRIVATE_REASONING_NEVER_REPLAY',encoded)
             self.assertNotIn('workspace',encoded)
             self.assertEqual(request['reasoning'],{'effort':'low'})
-            self.assertEqual(request['text']['format']['name'],'game_ocr_v8')
+            self.assertEqual(request['text']['format']['name'],'game_ocr_v9')
             self.assertEqual(len(request['text']['format']['schema']['required']),7)
-        self.assertEqual(self.h.schema_version,8)
+        self.assertEqual(self.h.schema_version,9)
         self.assertIsNone(self.h.workpad)
         self.assertIsNone(self.h.snapshot(1)['text'])
         self.assertEqual(self.h.store.state('workpad_v1')['archived_test_marker'],'OLD_WORKPAD_NEVER_REPLAY')
@@ -209,6 +209,30 @@ class OCRStatefulThinkingTests(unittest.TestCase):
         self.h._round();self.frame(self.h,1);self.h._round();self.h._round()
         self.assertEqual([len(OCRPlannerTests.images(r)) for r in self.requests],[0,1,0])
         self.assertFalse(self.h.request_image)
+
+    def test_clarification_survives_native_ocr_delivery_without_expanding_legacy_modes(self):
+        clarification='这里要求的是冒险等阶，角色等级不能替代；我需要核对冒险等阶是否达到任务门槛，再选择符合条件的任务。'
+        self.assertGreater(len(clarification),32)
+        self.provider.callback=lambda r:wire(self.answer(instruction=clarification))
+        self.h._round()
+        self.assertEqual(self.h.snapshot(1)['text'],clarification)
+        for mode,observation,value in [('stateful','visual',decision(instruction=clarification)),
+                                        ('workspace','ocr',answer(instruction=clarification))]:
+            with self.assertRaises(ValueError):
+                parse_response(wire(value)['response'],mode,observation_mode=observation)
+
+    def test_clarification_bounds_markers_and_note_validation_remain_strict(self):
+        for text in [' '*8,'字'*97,'<think>说明','😀'*97]:
+            with self.assertRaises(ValueError):
+                parse_response(wire(self.answer(instruction=text))['response'],'stateful',
+                               reasoning_effort='low',observation_mode='ocr')
+        value=self.answer(instruction='😀'*96)
+        self.assertEqual(parse_response(wire(value)['response'],'stateful',
+                         reasoning_effort='low',observation_mode='ocr')['instruction'],value['instruction'])
+        note={'id':'same','text':'待核实','status':'tentative','evidence':[]}
+        with self.assertRaises(ValueError):
+            parse_response(wire(self.answer(beliefs=[note,note]))['response'],'stateful',
+                           reasoning_effort='low',observation_mode='ocr')
 
     def test_ocr_continues_during_a_blocked_planner_but_next_call_is_bounded(self):
         entered=threading.Event();release=threading.Event();errors=[]
