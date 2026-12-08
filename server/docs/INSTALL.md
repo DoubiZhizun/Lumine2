@@ -61,12 +61,15 @@ These tests do not replace a GPU inference smoke on the deployed server.
 Run with the checkpoint mounted read-only. The named cache volume preserves Triton, CUDA and CuTeDSL compilation caches:
 
 ```bash
-docker run -d --name lumine2-server --gpus all \
-  -p 8000:8000 \
+docker run -d --name lumine2-server --gpus all --stop-timeout 45 \
+  -p 127.0.0.1:8000:8000 -p 127.0.0.1:8001:8001 \
   -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v /path/to/ocr:/models/ocr/PP-OCRv6-medium \
   -v lumine2-cache:/app/.install-cache \
   lumine2-server:5090
 ```
+
+The default image starts the model server (8000) and GPU OCR (8001) together, with no CPU fallback. `/path/to/ocr` may be an empty directory writable by container UID/GID 10001:10001; RapidOCR downloads its models on first use and reuses them thereafter, using its normal downloader/cache behavior. Alternatively copy `PP-OCRv6_det_medium.onnx` and `PP-OCRv6_rec_medium.onnx`; a populated directory can be mounted `:ro`. The character dictionary is embedded, so no other OCR weights or separate dictionary are required. Examples bind host loopback; select a trusted binding for remote access.
 
 The application listens on port `8000` inside the container. To use another host port, keep the container port unchanged and change only the left side, for example `-p 18000:8000`; the health check still uses the internal port. Startup includes checkpoint loading and kernel warmup, so allow several minutes before treating the first health check as a failure.
 

@@ -24,7 +24,8 @@ class ActorIdleGate:
     Health and the following CUDA launch are not atomic. This reduces measured
     contention, but cannot promise preemption or hardware isolation.
     """
-    def __init__(self, wait_budget=.6):
+    def __init__(self, wait_budget=.6, port=8000):
+        self.port=port
         self.enabled=False
         self.wait_budget=wait_budget
         self.waited_seconds=0
@@ -37,7 +38,7 @@ class ActorIdleGate:
 
     def idle(self):
         if self.connection is None:
-            self.connection=http.client.HTTPConnection('127.0.0.1',8000,timeout=.1)
+            self.connection=http.client.HTTPConnection('127.0.0.1',self.port,timeout=.1)
         self.connection.request('GET','/health')
         response=self.connection.getresponse()
         body=json.loads(response.read())
@@ -133,7 +134,7 @@ class BucketedRecognizer:
 
 
 class OCR:
-    def __init__(self, *, model_dir=None, threads=4, device='cpu', model_size='small'):
+    def __init__(self, *, model_dir=None, threads=4, device='cpu', model_size='small', actor_port=8000):
         from rapidocr import RapidOCR, ModelType
         self.device = device
         self.model_size = model_size
@@ -164,7 +165,7 @@ class OCR:
             params['Global.model_root_dir'] = model_dir
         self.engine = RapidOCR(params=params)
         if device == 'cuda':
-            self.gate = ActorIdleGate()
+            self.gate = ActorIdleGate(port=actor_port)
             det = self.engine._load_det_model()
             det.session = GuardedDetector(det.session, self.gate)
             stage = self.engine._load_rec_model()
@@ -309,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--host', default='127.0.0.1', choices=['127.0.0.1', '::1'])
+    parser.add_argument('--host', default='127.0.0.1', choices=['127.0.0.1', '::1', '0.0.0.0'])
     parser.add_argument('--port', type=int, default=8001)
     parser.add_argument('--threads', type=int, default=4)
     parser.add_argument('--model-dir', help='External OCR weight directory')
@@ -317,6 +318,7 @@ def main():
     parser.add_argument('--model-size', choices=['small', 'medium'], default='small')
     parser.add_argument('--min-interval', type=float, default=None)
     parser.add_argument('--cpu-fallback-port', type=int)
+    parser.add_argument('--actor-port', type=int, default=8000)
     args = parser.parse_args()
     if args.cpu_fallback_port is not None and (args.device!='cuda' or
             not 1 <= args.cpu_fallback_port <= 65535 or args.cpu_fallback_port in (8000,args.port)):
@@ -324,12 +326,14 @@ def main():
     args.model_dir = args.model_dir or '/models/ocr/PP-OCRv6-' + args.model_size
     if not 1 <= args.threads <= 8:
         parser.error('threads must be between 1 and 8')
+    if not 1 <= args.actor_port <= 65535 or args.actor_port == args.port:
+        parser.error('actor-port must be a distinct valid port')
     if args.min_interval is None:
         args.min_interval = 1.0 if args.device == 'cuda' else 0
     if not math.isfinite(args.min_interval) or args.min_interval < 0:
         parser.error('min-interval must be finite and nonnegative')
     engine = OCR(model_dir=args.model_dir, threads=args.threads,
-                 device=args.device, model_size=args.model_size)
+                 device=args.device, model_size=args.model_size, actor_port=args.actor_port)
     # Health becomes available only after detection and recognition are warm.
     # This synthetic image contains no user data and avoids a slow first frame.
     from PIL import Image, ImageDraw, ImageFont

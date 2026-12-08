@@ -176,11 +176,15 @@ RTX 5090 主机也可以使用仓库内提供的 CUDA 13.3 容器镜像。请在
 
 ```bash
 docker build --platform linux/amd64 -t lumine2-server:5090 .
-docker run --rm --gpus all -p 8000:8000 \
+docker run --rm --gpus all --stop-timeout 45 \
+  -p 127.0.0.1:8000:8000 -p 127.0.0.1:8001:8001 \
   -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v /path/to/ocr:/models/ocr/PP-OCRv6-medium \
   -v lumine2-cache:/app/.install-cache \
   lumine2-server:5090
 ```
+
+默认镜像同时启动主模型服务8000和GPU OCR8001，无CPU回退。`/path/to/ocr`可以是容器用户可写的空目录，RapidOCR首次启动会自动下载模型，后续复用；沿用原生下载/缓存方式。也可直接复制`PP-OCRv6_det_medium.onnx`、`PP-OCRv6_rec_medium.onnx`，两文件已齐时可将该挂载改成`:ro`。识别词典嵌在ONNX里，不需要其他OCR权重或独立词典。默认容器UID/GID为10001:10001，空目录应给它写权限。示例绑定宿主回环；远程使用可自行选择受信任的绑定地址。
 
 Dockerfile 仅面向 SM120。默认 `WEIGHT_LOAD_BACKEND=instanttensor` 使用 InstantTensor 0.2.3 的 Linux AIO/O_DIRECT 无缓冲读取，避免模型 shard 进入页缓存；只有明确回退时才设置 `WEIGHT_LOAD_BACKEND=streaming`。前置条件和端口映射见[Docker 安装说明](server/docs/INSTALL.zh-CN.md#docker)。
 
