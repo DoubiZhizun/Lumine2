@@ -16,8 +16,13 @@ from sash.kernels.mtp_temperature import temperatures_from_env as mtp_temperatur
 from pathlib import Path
 from sash.checkpoint_reader import StreamingCheckpoint
 from sash.instant_checkpoint import InstantTensorCheckpoint
+
+from safetensors import safe_open
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
-from causal_conv1d import causal_conv1d_fn
+try:
+    from causal_conv1d import causal_conv1d_fn
+except ImportError:  # no causal-conv1d build for this platform: use fused Triton fallback
+    from sash.kernels.causal_conv1d_triton import causal_conv1d_fn
 from sash.kernels.arch_profile import get_arch_profile
 from sash.kernels.attention_backend import (
     ATTENTION_BACKEND,  # reported by the server's /health
@@ -189,9 +194,33 @@ VIT_THETA        = 10000.0  # vision RoPE theta (same across model sizes)
 
 # ── FP8 quant ─────────────────────────────────────────────────────────────────
 _FP8MAX = float(torch.finfo(torch.float8_e4m3fn).max)  # 448.0
+_FP8_QUANT_CHUNK_THRESHOLD = 64_000_000
+_FP8_QUANT_CHUNK_ELEMS = 32_000_000
 
 def fp8_quant_w(w):
     from sash.kernels.decode_dequant import require_finite_weights
+    if w.ndim >= 2 and w.numel() > _FP8_QUANT_CHUNK_THRESHOLD:
+        # Chunk huge weights (e.g. lm_head [248320, 4096] = 1B elems / 4 GB fp32)
+        # to cap peak VRAM and avoid ROCm reduction hangs on >2 GB tensors.
+        rows = w.shape[0]
+        row_elems = max(1, w.numel() // rows)
+        chunk = max(1, _FP8_QUANT_CHUNK_ELEMS // row_elems)
+        amax = torch.zeros((), dtype=torch.float32, device=w.device)
+        for i in range(0, rows, chunk):
+            c = w[i : i + chunk]
+            require_finite_weights(c)
+            amax = torch.maximum(amax, c.float().abs().max())
+        amax = amax.clamp(min=1e-12)
+        scale_w = _FP8MAX / amax
+        w_fp8 = torch.empty(w.shape, dtype=torch.float8_e4m3fn, device=w.device)
+        for i in range(0, rows, chunk):
+            w_fp8[i : i + chunk] = (
+                (w[i : i + chunk].float() * scale_w)
+                .clamp(-_FP8MAX, _FP8MAX)
+                .to(torch.float8_e4m3fn)
+            )
+        scale_s = (1.0 / scale_w).to(torch.float32).view(1, 1).expand(1, rows).contiguous()
+        return w_fp8, scale_s
     require_finite_weights(w)
     amax    = w.float().abs().max().clamp(min=1e-12)
     scale_w = _FP8MAX / amax
@@ -214,21 +243,51 @@ def fp8_quant_w_tensor(w):
 
 _ARCH_PROFILE = get_arch_profile(DEVICE)
 _USE_FAST_ACCUM = _ARCH_PROFILE.use_fast_accum
+_SUPPORTS_FP8_MM = _ARCH_PROFILE.supports_fp8_mm
 
 
 def fp8_linear_tensor(x_fp8, scale_a, w_fp8, scale_s):
-    """Tensor-wise scaled_mm — uses cuBLAS FP8 path (2× faster than row-wise on Ada/Hopper/Blackwell)."""
+    """Tensor-wise scaled_mm — uses cuBLAS FP8 path (2× faster than row-wise on Ada/Hopper/Blackwell),
+    or BF16 W8A16 matmul fallback on GPUs without hardware FP8 MMA (e.g. AMD RDNA3)."""
     shape = x_fp8.shape
     x2d   = x_fp8.reshape(-1, shape[-1])
-    out   = torch._scaled_mm(
-        x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s,
-        out_dtype=DTYPE, use_fast_accum=_USE_FAST_ACCUM,
-    )
+    if _SUPPORTS_FP8_MM:
+        out = torch._scaled_mm(
+            x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s,
+            out_dtype=DTYPE, use_fast_accum=_USE_FAST_ACCUM,
+        )
+    else:
+        out = F.linear(x2d.to(DTYPE) * (scale_a * scale_s).to(DTYPE), w_fp8.to(DTYPE))
     return out.reshape(*shape[:-1], w_fp8.shape[0])
 
 _UNIT_SCALE = torch.ones(1, dtype=torch.float32, device=DEVICE)
 
+
+def _rowwise_fp8_supported() -> bool:
+    """cuBLASLt's row-wise FP8 recipe needs Hopper or newer; Ada (SM89) reports otherwise."""
+    if not _SUPPORTS_FP8_MM:
+        return False
+    try:
+        probe = torch.zeros(16, 16, device=DEVICE).to(torch.float8_e4m3fn)
+        torch._scaled_mm(
+            probe[:4], probe.t(),
+            scale_a=torch.ones(4, 1, device=DEVICE),
+            scale_b=torch.ones(1, 16, device=DEVICE),
+            out_dtype=DTYPE,
+        )
+        return True
+    except RuntimeError:
+        return False
+
+
+_ROWWISE_FP8 = _rowwise_fp8_supported() if torch.cuda.is_available() else False
+
+
 def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
+    if not _SUPPORTS_FP8_MM:
+        return False
+    if not _ROWWISE_FP8:
+        return True
     return M >= 64 and not (K == 4096 and N == 10304)
 
 def _fp8_mm_raw(x2d, w_fp8):
@@ -247,7 +306,14 @@ def _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok: bool = False):
         if raw_ok:
             return raw, scale_a, scale_s
         return fp8_epilogue_scale(raw, scale_a, scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
-    return torch._scaled_mm(x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
+    if _SUPPORTS_FP8_MM:
+        return torch._scaled_mm(x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
+    x_bf16 = x2d.to(DTYPE) * scale_a.to(DTYPE)
+    if M <= 4:
+        return fp8w_bf16a_gemm(x_bf16, w_fp8, scale_s).reshape(*shape[:-1], N)
+    out = F.linear(x_bf16, w_fp8.to(DTYPE))
+    out.mul_(scale_s.to(DTYPE))
+    return out.reshape(*shape[:-1], N)
 
 def fp8_linear(x_fp8, scale_a, w_fp8, scale_s):
     return _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok=False)
@@ -991,11 +1057,40 @@ def _assemble_instanttensor_weights(processed, vit_config, tp_rank: int, tp_size
     w.vit.mfc2_b = take(mp2 + "linear_fc2.bias")
     return w
 
+class _Checkpoint:
+    """Lazy view of a safetensors checkpoint.
+
+    Reads tensors on demand from memory-mapped shards instead of loading all
+    BF16 weights into host RAM simultaneously.
+    """
+
+    def __init__(self, path):
+        self.shards, self.owner = {}, {}
+        for shard in sorted(Path(path).glob("*.safetensors")):
+            handle = safe_open(shard, framework="pt", device="cpu")
+            self.shards[shard.name] = handle
+            for key in handle.keys():
+                self.owner[key] = shard.name
+        if not self.shards:
+            raise FileNotFoundError(f"No .safetensors shards in {path}")
+
+    def __iter__(self):
+        return iter(self.owner)
+
+    def __contains__(self, key):
+        return key in self.owner
+
+    def __getitem__(self, key):
+        return self.shards[self.owner[key]].get_tensor(key)
+
+    def close(self):
+        self.shards.clear()
+
 
 def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     tp_size = TP_SIZE if tp_size is None else int(tp_size)
     tp_rank = TP_RANK if tp_rank is None else int(tp_rank)
-    backend = config.get_str("WEIGHT_LOAD_BACKEND")
+    backend = config.resolve_weight_load_backend()
     weights = None
     try:
         if backend == "instanttensor":
@@ -1011,9 +1106,11 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
                 weights = _load_weights_from_checkpoint(
                     checkpoint, path, tp_rank=tp_rank, tp_size=tp_size,
                 )
+        elif backend == "safetensors":
+            weights = _load_weights_safetensors(path, tp_rank, tp_size)
         else:
             raise ValueError(
-                f"WEIGHT_LOAD_BACKEND={backend!r}; use 'instanttensor' or 'streaming'"
+                f"WEIGHT_LOAD_BACKEND={backend!r}; use 'auto', 'instanttensor', 'streaming' or 'safetensors'"
             )
     finally:
         _release_loading_memory()
@@ -1294,6 +1391,179 @@ def _load_weights_from_checkpoint(
     return w
 
 # ── per-request state ─────────────────────────────────────────────────────────
+def _load_weights_safetensors(path, tp_rank: int | None = None, tp_size: int | None = None):
+    tp_size = TP_SIZE if tp_size is None else int(tp_size)
+    tp_rank = TP_RANK if tp_rank is None else int(tp_rank)
+    print("[weights] backend=safetensors lazy mmap", flush=True)
+    sd = _Checkpoint(path)
+    def t(key): return sd[key].to(DTYPE).to(DEVICE)
+    def q(key): return fp8_quant_w(sd[key].to(DTYPE).to(DEVICE))
+    def slice0(x):
+        if tp_size == 1:
+            return x
+        n = x.shape[0] // tp_size
+        return x[tp_rank * n : (tp_rank + 1) * n].contiguous()
+    def slice1(x):
+        if tp_size == 1:
+            return x
+        n = x.shape[1] // tp_size
+        return x[:, tp_rank * n : (tp_rank + 1) * n].contiguous()
+    def q_row_shard(key):
+        return fp8_quant_w(slice0(sd[key]).to(DTYPE).to(DEVICE))
+    def q_col_shard(key):
+        return fp8_quant_w(slice1(sd[key]).to(DTYPE).to(DEVICE))
+
+    w        = W()
+    w.tp_rank = tp_rank
+    w.tp_size = tp_size
+    w.embed  = t("model.language_model.embed_tokens.weight")
+    w.norm   = t("model.language_model.norm.weight")
+    lm_key   = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
+    lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE))
+    if tp_size == 2:
+        v_half = VOCAB // 2
+        w.lm_fp8 = lm_fp8_full[tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
+        w.lm_s   = lm_s_full[:, tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
+        if config.get_bool("ACTION_GRAMMAR") and config.get_bool("GRAMMAR_SPARSE_HEAD"):
+            w._lm_fp8_cpu = lm_fp8_full.cpu()
+            w._lm_s_cpu = lm_s_full.cpu()
+    else:
+        w.lm_fp8, w.lm_s = lm_fp8_full, lm_s_full
+    _load_draft_head(w, lm_fp8_full, lm_s_full, tp_rank=tp_rank, tp_size=tp_size)
+    del lm_fp8_full, lm_s_full
+
+    w.layers = []
+    for i in range(N_LAYERS):
+        lp = f"model.language_model.layers.{i}."
+        lw = W()
+        lw.norm1 = t(lp + "input_layernorm.weight")
+        lw.norm2 = t(lp + "post_attention_layernorm.weight")
+        gate_fp8, gate_s = q_row_shard(lp + "mlp.gate_proj.weight")
+        up_fp8,   up_s   = q_row_shard(lp + "mlp.up_proj.weight")
+        lw.gateup_fp8 = torch.cat([gate_fp8, up_fp8], dim=0)
+        lw.gateup_s   = torch.cat([gate_s,   up_s  ], dim=1)
+        lw.down_fp8, lw.down_s = q_col_shard(lp + "mlp.down_proj.weight")
+        if i in ATTN_LAYERS:
+            ap = lp + "self_attn."
+            q_fp8, q_s = q_row_shard(ap + "q_proj.weight")
+            k_fp8, k_s = q_row_shard(ap + "k_proj.weight")
+            v_fp8, v_s = q_row_shard(ap + "v_proj.weight")
+            # Merge Q/K/V into one matmul; per-column scale_b preserves individual scales.
+            lw.qkv_fp8 = torch.cat([q_fp8, k_fp8, v_fp8], dim=0)
+            lw.qkv_s   = torch.cat([q_s,   k_s,   v_s  ], dim=1)
+            lw.o_fp8, lw.o_s = q_col_shard(ap + "o_proj.weight")
+            lw.qn = t(ap + "q_norm.weight")
+            lw.kn = t(ap + "k_norm.weight")
+        else:
+            dp = lp + "linear_attn."
+            lw.conv_w   = shard_gdn_qkv(
+                sd[dp + "conv1d.weight"].squeeze(1), DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size
+            ).to(DTYPE).to(DEVICE)
+            lw.A_log    = slice0(sd[dp + "A_log"]).to(DTYPE).to(DEVICE)
+            lw.dt       = slice0(sd[dp + "dt_bias"]).to(DTYPE).to(DEVICE)
+            lw.normw    = t(dp + "norm.weight")
+            qkv_sharded = shard_gdn_qkv(
+                sd[dp + "in_proj_qkv.weight"], DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size
+            )
+            qkv_fp8, qkv_s = fp8_quant_w(qkv_sharded.to(DTYPE).to(DEVICE))
+            z_fp8,   z_s   = q_row_shard(dp + "in_proj_z.weight")
+            b_fp8,   b_s   = q_row_shard(dp + "in_proj_b.weight")
+            a_fp8,   a_s   = q_row_shard(dp + "in_proj_a.weight")
+            lw.in_fp8 = torch.cat([qkv_fp8, z_fp8, b_fp8, a_fp8], dim=0)
+            lw.in_s   = torch.cat([qkv_s,   z_s,   b_s,   a_s  ], dim=1)
+            lw.in_split = (qkv_fp8.shape[0], z_fp8.shape[0], b_fp8.shape[0])
+            lw.out_fp8, lw.out_s  = q_col_shard(dp + "out_proj.weight")
+        w.layers.append(lw)
+
+    # MTP head (FP8 projections, BF16 norms; attn & MLP sharded identically to trunk)
+    mp = "mtp."
+    ap = mp + "layers.0.self_attn."
+    w.mtp = W()
+    w.mtp.pre_fc_norm_h      = t(mp + "pre_fc_norm_hidden.weight")
+    w.mtp.pre_fc_norm_e      = t(mp + "pre_fc_norm_embedding.weight")
+    w.mtp.fc_fp8, w.mtp.fc_s = q(mp + "fc.weight")
+    w.mtp.norm1              = t(mp + "layers.0.input_layernorm.weight")
+    w.mtp.norm2              = t(mp + "layers.0.post_attention_layernorm.weight")
+    mq_fp8, mq_s = q_row_shard(ap + "q_proj.weight")
+    mk_fp8, mk_s = q_row_shard(ap + "k_proj.weight")
+    mv_fp8, mv_s = q_row_shard(ap + "v_proj.weight")
+    w.mtp.qkv_fp8 = torch.cat([mq_fp8, mk_fp8, mv_fp8], dim=0)
+    w.mtp.qkv_s   = torch.cat([mq_s,   mk_s,   mv_s  ], dim=1)
+    w.mtp.o_fp8, w.mtp.o_s  = q_col_shard(ap + "o_proj.weight")
+    w.mtp.qn                 = t(ap + "q_norm.weight")
+    w.mtp.kn                 = t(ap + "k_norm.weight")
+    mgate_fp8, mgate_s = q_row_shard(mp + "layers.0.mlp.gate_proj.weight")
+    mup_fp8,   mup_s   = q_row_shard(mp + "layers.0.mlp.up_proj.weight")
+    w.mtp.gateup_fp8 = torch.cat([mgate_fp8, mup_fp8], dim=0)
+    w.mtp.gateup_s   = torch.cat([mgate_s,   mup_s  ], dim=1)
+    w.mtp.down_fp8, w.mtp.down_s = q_col_shard(mp + "layers.0.mlp.down_proj.weight")
+    w.mtp.norm               = t(mp + "norm.weight")
+
+    # ── ViT weights (present when model has a vision encoder) ────────────────
+    vp = "model.visual."
+    if any(k.startswith(vp) for k in sd):
+        import json
+        with open(Path(path) / "config.json", encoding="utf-8") as _f:
+            vcfg = json.load(_f).get("vision_config", {})
+        w.vit        = W()
+        w.vit.hidden = vcfg["hidden_size"]        # 768 (0.8B) or 1152 (9B)
+        w.vit.heads  = vcfg["num_heads"]          # 12 or 16
+        w.vit.depth  = vcfg["depth"]              # 12 or 27
+        w.vit.merge  = vcfg["spatial_merge_size"] # 2
+        shard_vit = (
+            tp_size == 2
+            and config.get_bool("TP2_SHARD_VIT")
+            and (w.vit.heads % tp_size == 0)
+            and ((w.vit.hidden // tp_size) % 16 == 0)
+        )
+        w.vit.tp_sharded = shard_vit
+        w.vit.local_heads = w.vit.heads // tp_size if shard_vit else w.vit.heads
+        vit_hd = w.vit.hidden // w.vit.heads
+        w.vit.patch_w = sd[vp+"patch_embed.proj.weight"].to(DTYPE).to(DEVICE).flatten(1)  # [hidden, 3*T*P*P]
+        w.vit.patch_b = sd[vp+"patch_embed.proj.bias"].to(DTYPE).to(DEVICE)
+        w.vit.pos_emb = sd[vp+"pos_embed.weight"].to(DTYPE).to(DEVICE)   # [2304, hidden]
+        w.vit.blocks  = []
+        qt = fp8_quant_w_tensor
+        for i in range(w.vit.depth):
+            bp = vp + f"blocks.{i}."; vb = W()
+            vb.n1w = t(bp+"norm1.weight"); vb.n1b = t(bp+"norm1.bias")
+            vb.n2w = t(bp+"norm2.weight"); vb.n2b = t(bp+"norm2.bias")
+            if shard_vit:
+                qkv_w = shard_vit_qkv(sd[bp+"attn.qkv.weight"], w.vit.heads, vit_hd, tp_rank, tp_size)
+                qkv_b = shard_vit_qkv(sd[bp+"attn.qkv.bias"], w.vit.heads, vit_hd, tp_rank, tp_size)
+                proj_w = slice1(sd[bp+"attn.proj.weight"])
+                fc1_full = sd[bp+"mlp.linear_fc1.weight"]
+                fc1_b_full = sd[bp+"mlp.linear_fc1.bias"]
+                fc2_full = sd[bp+"mlp.linear_fc2.weight"]
+                s0, s1 = vit_fc1_slice(fc1_full.shape[0], tp_rank, tp_size)
+                fc1_w = fc1_full[s0:s1].contiguous()
+                fc1_b = fc1_b_full[s0:s1].contiguous()
+                fc2_w = fc2_full[:, s0:s1].contiguous()
+                vb.qkv_fp8, vb.qkv_s = qt(qkv_w.to(DEVICE)); vb.qkv_b = qkv_b.to(DTYPE).to(DEVICE)
+                vb.proj_fp8, vb.proj_s = qt(proj_w.to(DEVICE)); vb.proj_b = t(bp+"attn.proj.bias")
+                vb.fc1_fp8, vb.fc1_s = qt(fc1_w.to(DEVICE)); vb.fc1_b = fc1_b.to(DTYPE).to(DEVICE)
+                vb.fc2_fp8, vb.fc2_s = qt(fc2_w.to(DEVICE)); vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
+            else:
+                vb.qkv_fp8, vb.qkv_s = qt(sd[bp+"attn.qkv.weight"].to(DEVICE)); vb.qkv_b = t(bp+"attn.qkv.bias")
+                vb.proj_fp8, vb.proj_s = qt(sd[bp+"attn.proj.weight"].to(DEVICE)); vb.proj_b = t(bp+"attn.proj.bias")
+                vb.fc1_fp8, vb.fc1_s = qt(sd[bp+"mlp.linear_fc1.weight"].to(DEVICE)); vb.fc1_b = t(bp+"mlp.linear_fc1.bias")
+                vb.fc2_fp8, vb.fc2_s = qt(sd[bp+"mlp.linear_fc2.weight"].to(DEVICE)); vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
+            pad_k = ((vb.fc2_fp8.shape[1] + 127) // 128) * 128
+            if pad_k > vb.fc2_fp8.shape[1]:
+                vb.fc2_fp8 = F.pad(vb.fc2_fp8, (0, pad_k - vb.fc2_fp8.shape[1])).contiguous()
+            w.vit.blocks.append(vb)
+        mp2 = vp + "merger."
+        w.vit.mn_w   = t(mp2+"norm.weight");           w.vit.mn_b   = t(mp2+"norm.bias")
+        w.vit.mfc1_fp8, w.vit.mfc1_s = qt(sd[mp2+"linear_fc1.weight"].to(DEVICE)); w.vit.mfc1_b = t(mp2+"linear_fc1.bias")
+        w.vit.mfc2_fp8, w.vit.mfc2_s = qt(sd[mp2+"linear_fc2.weight"].to(DEVICE)); w.vit.mfc2_b = t(mp2+"linear_fc2.bias")
+    else:
+        w.vit = None
+
+    sd.close(); gc.collect()
+    return w
+
+
+
 class Req:
     """Two cursors, because M-RoPE decouples them.
 
@@ -1926,18 +2196,27 @@ def _vit_rope_uncached(H, W, vit_w):
 
 def _vit_block(x, vb, cos, sin, vit_w):
     N    = x.shape[0]
+    tp_sharded = bool(getattr(vit_w, "tp_sharded", False))
+    tp_ctx = get_tp_ctx() if tp_sharded else None
+    heads = int(getattr(vit_w, "local_heads", vit_w.heads)) if tp_sharded else vit_w.heads
     h_fp8, sa = fused_layer_norm_fp8_tensor(x, vb.n1w, vb.n1b)
     qkv_raw   = fp8_linear_tensor(h_fp8, sa, vb.qkv_fp8, vb.qkv_s)
-    q, k, v   = fused_vit_qkv_bias_rope(qkv_raw, vb.qkv_b, cos, sin, vit_w.heads)
+    q, k, v   = fused_vit_qkv_bias_rope(qkv_raw, vb.qkv_b, cos, sin, heads)
     attn      = flash_attn_func(q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0))  # [1,N,H,D]
     attn_fp8, sa2 = fp8_quant_tensor(attn.reshape(N, -1))
-    fused_add_bias_(x, fp8_linear_tensor(attn_fp8, sa2, vb.proj_fp8, vb.proj_s), vb.proj_b)
+    proj_out  = fp8_linear_tensor(attn_fp8, sa2, vb.proj_fp8, vb.proj_s)
+    if tp_ctx is not None:
+        tp_ctx.allreduce_bf16_(proj_out)
+    fused_add_bias_(x, proj_out, vb.proj_b)
     h_fp8, sa = fused_layer_norm_fp8_tensor(x, vb.n2w, vb.n2b)
     fc1_fp8, sa2 = fused_bias_gelu_fp8q(
         fp8_linear_tensor(h_fp8, sa, vb.fc1_fp8, vb.fc1_s),
         vb.fc1_b, pad_to=vb.fc2_fp8.shape[1],
     )
-    fused_add_bias_(x, fp8_linear_tensor(fc1_fp8, sa2, vb.fc2_fp8, vb.fc2_s), vb.fc2_b)
+    fc2_out   = fp8_linear_tensor(fc1_fp8, sa2, vb.fc2_fp8, vb.fc2_s)
+    if tp_ctx is not None:
+        tp_ctx.allreduce_bf16_(fc2_out)
+    fused_add_bias_(x, fc2_out, vb.fc2_b)
     return x
 
 def _vit_forward_eager(pixel_values, grid_thw, vit_w):

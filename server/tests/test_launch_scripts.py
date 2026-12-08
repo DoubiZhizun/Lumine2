@@ -18,7 +18,7 @@ class LaunchScriptTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.server = self.root / "server space's 中文"
         self.server.mkdir()
-        for name in ('start.sh', 'install.sh'):
+        for name in ('start.sh', 'install.sh', 'install_rocm.sh'):
             shutil.copy2(SERVER / name, self.server / name)
         (self.server / 'sash').mkdir()
         (self.server / 'sash/server.py').touch()
@@ -31,6 +31,7 @@ class LaunchScriptTests(unittest.TestCase):
         self.executable(self.bin / 'nvidia-smi', '#!/bin/sh\nexit "${FAIL_GPU:-0}"\n')
         for name in ('apt-get', 'dpkg', 'c++', 'git'):
             self.executable(self.bin / name, '#!/bin/sh\nexit 0\n')
+        self.executable(self.bin / 'ldconfig', '#!/bin/sh\nif [ -z "${FAIL_LIBAIO:-}" ]; then echo "libaio.so.1 => /test/libaio.so.1"; fi\n')
         self.executable(self.bin / 'sudo', '#!/bin/sh\nexec "$@"\n')
         self.executable(self.bin / 'curl', '#!/bin/sh\necho "Unexpected network access" >&2\nexit 99\n')
         self.cuda = self.root / 'cuda space'
@@ -41,7 +42,10 @@ class LaunchScriptTests(unittest.TestCase):
         self.executable(python, f'#!{sys.executable}\n' + '''import json, os, sys
 with open(os.environ['CALL_LOG'], 'a') as f:
     f.write(json.dumps({'args': sys.argv[1:], 'model': os.getenv('MODEL_PATH'),
-                        'cuda': os.getenv('CUDA_HOME'), 'cwd': os.getcwd(),
+                        'cuda': os.getenv('CUDA_HOME'), 'rocm': os.getenv('ROCM_PATH'),
+                        'aotriton': os.getenv('TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL'),
+                        'hsa_override': os.getenv('HSA_OVERRIDE_GFX_VERSION'),
+                        'cwd': os.getcwd(),
                         'storage': {key: os.getenv(key) for key in ('UV_PYTHON_INSTALL_DIR',
                             'UV_CACHE_DIR', 'PIP_CACHE_DIR', 'TMPDIR', 'HF_HOME',
                             'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR', 'CUDA_CACHE_PATH')}}) + '\\n')
@@ -57,7 +61,9 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
                     'CUDA_HOME': str(self.cuda), 'CALL_LOG': str(self.log)}
         for key in ('MODEL_PATH', 'MODEL_REPO', 'PYTHON_BIN', 'VENV_DIR', 'APP_DIR',
                     'TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR',
-                    'CUDA_CACHE_PATH', 'XDG_CACHE_HOME'):
+                    'CUDA_CACHE_PATH', 'XDG_CACHE_HOME', 'ROCM_PATH',
+                    'TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL', 'HSA_ENABLE_DXG_DETECTION',
+                    'HSA_OVERRIDE_GFX_VERSION', 'ROCPROFILER_REGISTER_ENABLED'):
             self.env.pop(key, None)
 
     @staticmethod
@@ -68,6 +74,7 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
     def run_script(self, name, *args, **env):
         return subprocess.run(['bash', str(self.server / name), *args],
                               env={**self.env, **env}, cwd=self.root,
+                              stdin=subprocess.DEVNULL,
                               text=True, capture_output=True)
 
     def install(self, *args, **env):
@@ -119,6 +126,12 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.log.exists())
 
+    def test_missing_libaio_stops_before_installing_packages(self):
+        result = self.install(FAIL_LIBAIO='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Install libaio', result.stderr)
+        self.assertFalse(self.log.exists())
+
     def test_missing_model_fails_before_installing_packages(self):
         result = self.run_script('install.sh', '--model-path', str(self.root / 'missing'))
         self.assertNotEqual(result.returncode, 0)
@@ -168,6 +181,60 @@ target.chmod(0o755)
         self.assertEqual(result.returncode, 0, result.stderr)
         for key in ('TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR', 'CUDA_CACHE_PATH'):
             self.assertTrue(Path(self.calls()[-1]['storage'][key]).is_relative_to(cache), key)
+
+    def test_install_rocm_and_start_preserve_settings_and_caches(self):
+        rocm = self.root / 'rocm space'
+        (rocm / 'bin').mkdir(parents=True)
+        (rocm / 'lib').mkdir(parents=True)
+        # Missing --model-path in non-interactive mode must fail rather than guessing $HOME/models.
+        missing = self.run_script('install_rocm.sh', ROCM_PATH=str(rocm))
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('--model-path', missing.stderr)
+
+        result = self.run_script(
+            'install_rocm.sh', '--model-path', str(self.model),
+            ROCM_PATH=str(rocm), HSA_OVERRIDE_GFX_VERSION='11.0.0',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cache = self.server / '.install-cache'
+        for key in ('TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR', 'CUDA_CACHE_PATH'):
+            self.assertTrue(Path(self.calls()[-1]['storage'][key]).is_relative_to(cache), key)
+        self.assertEqual(self.calls()[-1]['args'], ['-m', 'sash.check_install', '--smoke'])
+        self.assertEqual(self.calls()[-1]['hsa_override'], '11.0.0')
+        self.assertEqual((cache / 'launch.env').stat().st_mode & 0o777, 0o600)
+
+        # Re-running install_rocm.sh without arguments reuses saved model, ROCm, and override settings.
+        repeat = self.run_script('install_rocm.sh')
+        self.assertEqual(repeat.returncode, 0, repeat.stderr)
+        self.assertEqual(self.calls()[-1]['rocm'], str(rocm))
+        self.assertEqual(self.calls()[-1]['hsa_override'], '11.0.0')
+
+        result = self.run_script('start.sh', '--port', '8002')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls()[-1]['model'], str(self.model))
+        self.assertEqual(self.calls()[-1]['rocm'], str(rocm))
+        self.assertEqual(self.calls()[-1]['aotriton'], '1')
+        self.assertEqual(self.calls()[-1]['hsa_override'], '11.0.0')
+        self.assertIn('8002', self.calls()[-1]['args'])
+        self.assertFalse((self.root / 'SHOULD_NOT_EXIST').exists())
+
+    def test_install_rocm_creates_cache_dir_when_all_caches_overridden(self):
+        rocm = self.root / 'rocm-ext'
+        (rocm / 'bin').mkdir(parents=True)
+        (rocm / 'lib').mkdir(parents=True)
+        ext = self.root / 'ext-cache'
+        result = self.run_script(
+            'install_rocm.sh', '--model-path', str(self.model),
+            ROCM_PATH=str(rocm),
+            XDG_CACHE_HOME=str(ext / 'xdg'),
+            HF_HOME=str(ext / 'hf'),
+            TMPDIR=str(ext / 'tmp'),
+            TORCH_EXTENSIONS_DIR=str(ext / 'ext'),
+            TRITON_CACHE_DIR=str(ext / 'triton'),
+            CUDA_CACHE_PATH=str(ext / 'cuda'),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.server / '.install-cache/launch.env').is_file())
 
 
 if __name__ == '__main__':
