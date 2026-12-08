@@ -1,5 +1,6 @@
 """CPU-only scheduling regressions; no model loading or GPU dependencies."""
 from types import SimpleNamespace
+from unittest.mock import Mock
 import unittest
 
 from tests.server_harness import load_server
@@ -57,6 +58,30 @@ class ThinkingScheduleTests(unittest.TestCase):
         self.ns["_advance_context_window"]()
         self.assertEqual(len(self.state.history), 268)
         self.assertEqual([i for i in range(1, 136) if self.turn()], [135])
+
+    def test_external_prefill_keeps_native_thought_due_and_history_boundary(self):
+        state = SimpleNamespace(req=SimpleNamespace(pos=10, rope_pos=10),
+            system_prefix=0, turn_kv_counts=[10], turn_rope_counts=[10], turn_mtp_counts=[1],
+            total_turns=1, episode_turns=1, steps_since_thinking=134, last_request_ts=0.0)
+        external = {'id':'hint','text':'先核对任务'}
+        seen = []
+        def decode(*args, **kwargs):
+            seen.append(kwargs.get('force_thinking'))
+            state.req.pos += 5; state.req.rope_pos += 5
+            return 'action',5,dict(started_thinking=True,external_thought=external,
+                                    carried_prev=0,net_mtp=1)
+        self.ns.update(_state=state,_reasoning=True,
+            _prepare_chat=lambda m:(m,[],None,0,False),_prefill_and_decode=decode,
+            _account_pending_close=lambda kv,rope,c:(kv,rope))
+        _,extras=self.ns['_run_turn']([{'role':'user','content':'frame'}],32,.5)
+        self.assertTrue(seen[0]);self.assertFalse(extras['self_thinking'])
+        self.assertTrue(extras['started_thinking'])
+        self.assertEqual(state.steps_since_thinking,135)
+        self.assertTrue(self.ns['_should_force_thinking']())
+        external=None
+        _,extras=self.ns['_run_turn']([{'role':'user','content':'next frame'}],32,.5)
+        self.assertTrue(extras['self_thinking'])
+        self.assertEqual(state.steps_since_thinking,0)
 
 
 if __name__ == "__main__":

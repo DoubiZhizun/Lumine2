@@ -9,9 +9,10 @@ ARG PROTOCOL_TEST_IMAGE=python:3.14-slim@sha256:32a61bfe58712831edfb4e913c8a13a7
 FROM ${PROTOCOL_TEST_IMAGE} AS protocol-test
 WORKDIR /app/server
 COPY server/sash ./sash
-COPY server/tests/__init__.py server/tests/test_external_thought.py server/tests/test_thought_format.py ./tests/
+COPY server/strip_ocr_weights.py ./
+COPY server/tests/__init__.py server/tests/test_external_thought.py server/tests/test_thought_format.py server/tests/test_ocr_service.py server/tests/test_strip_ocr_weights.py ./tests/
 ENV PYTHONDONTWRITEBYTECODE=1
-RUN python -m unittest tests.test_external_thought tests.test_thought_format -v
+RUN python -m unittest tests.test_external_thought tests.test_thought_format tests.test_ocr_service tests.test_strip_ocr_weights -v
 
 FROM nvidia/cuda:${CUDA_VERSION}-devel-${UBUNTU_VERSION} AS builder
 
@@ -130,6 +131,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG APP_UID=10001
 ARG APP_GID=10001
+ARG WITH_OCR=0
 ARG BUILD_PROXY=""
 ARG BUILD_NO_PROXY="localhost,127.0.0.1"
 
@@ -183,6 +185,25 @@ COPY --from=builder /opt/python /opt/python
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder --chown=lumine:lumine /opt/torch-extensions /opt/torch-extensions
 COPY --from=builder --chown=lumine:lumine /app/server /app/server
+COPY server/requirements-ocr.txt /app/server/requirements-ocr.txt
+COPY server/requirements-ocr-gpu.txt /app/server/requirements-ocr-gpu.txt
+COPY server/strip_ocr_weights.py /app/server/strip_ocr_weights.py
+COPY --chown=lumine:lumine server/start_ocr.py /app/server/start_ocr.py
+
+# Optional OCR environments stay separate from the actor's CUDA/PyTorch.
+# Invoke /opt/ocr-venv/bin/python -m sash.ocr_service on container loopback.
+RUN if [[ "${WITH_OCR}" == 1 || "${WITH_OCR}" == gpu ]]; then \
+        /opt/venv/bin/python -m venv /opt/ocr-venv \
+        && /opt/ocr-venv/bin/python -m pip install --no-cache-dir -r /app/server/requirements-ocr.txt \
+        && /opt/ocr-venv/bin/python /app/server/strip_ocr_weights.py \
+        && /opt/ocr-venv/bin/python -m pip check; \
+    fi \
+    && if [[ "${WITH_OCR}" == gpu ]]; then \
+        /opt/venv/bin/python -m venv /opt/ocr-gpu-venv \
+        && /opt/ocr-gpu-venv/bin/python -m pip install --no-cache-dir -r /app/server/requirements-ocr-gpu.txt \
+        && /opt/ocr-gpu-venv/bin/python /app/server/strip_ocr_weights.py \
+        && /opt/ocr-gpu-venv/bin/python -m pip check; \
+    fi
 
 RUN sed -i 's/\r$//' /app/server/start.sh /app/server/install.sh \
     && chmod +x /app/server/start.sh \

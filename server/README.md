@@ -211,3 +211,26 @@ Thanks to [FlashInfer](https://github.com/flashinfer-ai/flashinfer) and [NVIDIA 
 ## 6. License
 
 Original Lumine 2 code and documentation are licensed under the [Apache License 2.0](../LICENSE).
+
+## Optional isolated OCR service (2026-12-08)
+
+OCR runs as a separate non-root process on loopback, with its own Python environment and request slot. `requirements-ocr.txt` pins the CPU environment; `requirements-ocr-gpu.txt` pins CUDA 13 ONNX Runtime without Torch. Never install these into the actor's environment. `WITH_OCR=1` builds the CPU environment; `WITH_OCR=gpu` builds both independent environments for rollback. Default `WITH_OCR=0` leaves OCR out.
+
+**Weights are external data, never image contents.** The build does not run OCR or separately download weights, and explicitly removes the three default ONNX files bundled in the RapidOCR wheel in the same installation layer. Mount prepared weights at `/models/ocr/PP-OCRv6-small` or `/models/ocr/PP-OCRv6-medium`; each contains the matching `PP-OCRv6_det_<size>.onnx` and `PP-OCRv6_rec_<size>.onnx`. A populated read-only model mount works; provisioning/downloads require a separate writable directory. `--model-dir` overrides the external path for temporary development. Model URLs/hashes are fixed by RapidOCR 3.10.1's official manifest and checked when loading.
+
+```bash
+# CPU fallback, default listener 127.0.0.1:8001
+/opt/venv/bin/python start_ocr.py --python /opt/ocr-venv/bin/python \
+  --data-dir /app/.install-cache/ocr-cpu --device cpu
+# GPU candidate: test a separate loopback port before taking over 8001
+/opt/venv/bin/python start_ocr.py --python /opt/ocr-gpu-venv/bin/python \
+  --data-dir /app/.install-cache/ocr-gpu --device cuda --model-size medium --port 8002
+```
+
+The helper supports `--model-dir`, `--port`, `--cpu-fallback-port`, `--threads`, `--startup-timeout` and `--stop`. Stop validates the owned PID; starting an existing PID with different settings fails explicitly. GPU launch reuses the image's CUDA/cuDNN libraries via the child environment only, without importing Torch or changing actor packages. Logs, PID and CUDA compilation cache stay under `--data-dir`; model weights do not default there. After container restart the service must be started manually.
+
+GPU mode verifies both detection/recognition sessions have CUDA as their primary provider and disables silent runtime fallback. It uses PP-OCRv6 medium, at most 1280-pixel detection long edge, one recognition crop per batch, two ONNX compute threads, a 1 GiB arena per model session, heuristic cuDNN selection and restricted workspace. Recognition pads background to seven bounded widths (320–4096), preserving text pixels; those shapes and the 1280×720 detector are warmed before readiness. The arena limits are **not** limits on total VRAM or compute, and single-GPU scheduling is not hard isolation. Before detection and each recognition crop, a best-effort health gate waits for the actor to be idle. If the actor remains busy or its health is unavailable, the frame is deferred with 429. Health checks and CUDA launches are not atomic, so this is admission control rather than preemption. Benchmark actor tail latency before switching defaults; keep CPU available for rollback.
+
+GPU requests are limited to one concurrent request and a one-second start interval (up to 50ms early arrival is delayed off-GPU); excess requests receive 429 without queueing. With `--cpu-fallback-port`, a deferred frame is sent to the separate CPU endpoint (800ms socket timeout), preserving frame identity. Keep CPU on 8003 and GPU on the existing 8001 client interface; this fallback yields recognition quality for actor priority on those frames. GPU runtime errors other than admission deferral remain explicit errors. CPU defaults to one slot without a rate interval and four ONNX compute threads. These thread settings are not total process-thread or CPU-core limits. `/v1/ocr` accepts bounded base64 images/frame identity and returns text/confidence/normalized boxes. There is no URL fetch or arbitrary file input. Access logs exclude screenshots and text. Use SSH forwarding; no new Docker/LAN port mapping is needed.
+
+The model server reports `thinking_schedule=native_only_v1`: external prefills still create SASH episodes, while only native actor thoughts reset the forced-thinking interval. This serving change requires a normal container restart after a development source update.

@@ -258,7 +258,7 @@ class SessionState:
         self.context_initialized: bool = False
         self.total_turns: int          = 0   # monotonic, never reset
         self.episode_turns: int        = 0   # resets with state — turn within current episode
-        self.steps_since_thinking: int = 0   # completed action-only turns since last thought turn
+        self.steps_since_thinking: int = 0   # turns since the actor's last native thought
         self.last_request_ts: float   = 0.0  # wall time of last completed request
         # The <|im_end|>\n that terminates the last assistant turn is not written to KV
         # when that turn finishes — it rides along on the next turn's prefill, which is
@@ -1875,7 +1875,11 @@ def _run_turn(messages: list[dict], max_tokens: int, parse_ms: float, action_onl
             prefill_msgs, images, max_tokens, image_wh,
             force_thinking=force_thinking,
         )
-    _record_thinking_result(timing["started_thinking"])
+    # External prefills still form SASH thought episodes, but do not count as
+    # the actor having independently reconsidered its situation. A due native
+    # thought remains due until the next turn without an external prefill.
+    timing["self_thinking"] = bool(timing["started_thinking"] and not timing.get("external_thought"))
+    _record_thinking_result(timing["self_thinking"])
     timing["steps_since_thinking"] = _state.steps_since_thinking
     if reasoning_snapshot is not None:
         timing["reasoning_context"] = reasoning_snapshot
@@ -2382,6 +2386,7 @@ async def health():
             "action_only_protocol_version": ACTION_ONLY_PROTOCOL_VERSION,
             "self_thinking_control_supported": True,
             "self_thinking_control_protocol_version": "self_thinking_control_v1",
+            "thinking_schedule": "native_only_v1",
             "external_thought_supported": _reasoning,
             "external_thought_protocol_version": EXTERNAL_THOUGHT_PROTOCOL_VERSION,
             "action_only_streaming_supported": True,
