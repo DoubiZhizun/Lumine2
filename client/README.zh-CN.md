@@ -27,7 +27,7 @@ client/scripts/client.sh remove
 
 正常退出、异常和 SIGINT/TERM 均释放受控按键/按钮。`control/` 中的私有原子状态文件仅记录 client 当前按住的输入，重连时只清理这些输入，避免无关快捷键的 key-up 副作用。SIGKILL 或 QMP 断连不能保证 key-up：停止旧进程后运行 `client/scripts/client.sh release`，检查控制台再重连。单 client 建议锁防止两个配合的 client 同时输入，不仲裁 noVNC 或其他 QMP 使用者。构建、停止或删除 client 均不管理 Windows 容器。QMP 临时帧退出时清理；默认尽力另存最近 3,000 张原生 PPM（QMP）或 JPEG（Windows），逐片动作最多 108,000 条，运行事件保留 24 小时，规则见[日志与故障回溯](docs/LOGGING.zh-CN.md)。本阶段不交付独显采集后端。见 [QEMU 部署](../deploy/qemu/README.zh-CN.md)与[游戏复制](../deploy/qemu/GAME-TRANSFER.zh-CN.md)。
 
-QMP新截图与推理现和动作执行并行，并按绝对截止时间投递动作，[配置](docs/CONFIGURATION.zh-CN.md#linux-qemu)说明采集延迟与计时字段。相对移动与点击统一使用相对鼠标，避免绝对Tablet旧坐标导致点击回弹；退出时恢复原模式，强杀后显式恢复命令也会恢复该模式。见[配置](docs/CONFIGURATION.zh-CN.md#linux-qemu)及可选[本机SPICE窗口](../deploy/qemu/README.zh-CN.md#native-local-console)。
+QMP与Windows均先完成本轮观察，再派发上一轮返回的动作；推理与动作随后并行，六片动作共用原版逐片相对计时，[配置](docs/CONFIGURATION.zh-CN.md#linux-qemu)说明采集延迟与计时字段。相对移动与点击统一使用相对鼠标，避免绝对Tablet旧坐标导致点击回弹；退出时恢复原模式，强杀后显式恢复命令也会恢复该模式。见[配置](docs/CONFIGURATION.zh-CN.md#linux-qemu)及可选[本机SPICE窗口](../deploy/qemu/README.zh-CN.md#native-local-console)。
 
 默认开启的[日志与故障回溯](docs/LOGGING.zh-CN.md)将运行事件、逐片动作、完整模型响应和截图保存在容器数据卷；动作与截图仅按数量清理，运行事件保留24小时。查看摘要用 `client/scripts/client.sh logs summary`。
 
@@ -138,6 +138,10 @@ client/
 修改包结构或命令行入口后，请重新执行 `python -m pip install -e .`。
 
 </details>
+
+## Windows WGC频率自测
+
+独立脚本[scripts/wgc_frequency_probe.py](scripts/wgc_frequency_probe.py)不需要模型服务，可测原版采图处理路径的WGC回调频率、间隔及BGR缓存开销；只输出数字JSON，不保存截图或注入键鼠。默认不覆盖Windows采图间隔，支持省去Python后处理的轻量对照。见[安装、运行与指标边界](scripts/WGC_PROBE.zh-CN.md)。
 
 ## 4. 许可证
 

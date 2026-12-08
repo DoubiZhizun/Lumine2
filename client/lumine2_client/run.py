@@ -83,8 +83,6 @@ def _execute_batch(game, action, timing, release_keys, next_response=None, contr
         game.batch_receipt = None
         game.control_guard = previous_guard
         timing.update(action_finished_at_unix=time.time(), action_finished_monotonic=time.perf_counter())
-        if hasattr(game, '_action_clock_rebases'):
-            timing['action_clock_rebases'] = game._action_clock_rebases
         timing["action_target_duration_ms"] = len(action) * game.action_duration * 1000
         timing["action_overrun_ms"] = max(0, (
             timing["action_finished_monotonic"] - timing["action_started_monotonic"]
@@ -144,30 +142,23 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         return obs
 
     def infer_current(obs, index):
+        emit(diagnostics, 'inference_started', observation_index=index)
         options = ({'planner': planner, 'observation_metadata': observations[index]} if planner is not None else {})
         return infer_action(model_client, obs, instruction,
                             {"role": "system", "content": system_prompt},
                             index, process_frame, parse_output, **options)
-
-    def capture_and_infer(index):
-        # QMP capture and HTTP share the existing inference worker. The
-        # coordinator can dispatch the current action while this fresh frame
-        # is captured, instead of adding capture time between action batches.
-        obs = capture_observation(index)
-        emit(diagnostics, 'inference_started', observation_index=index)
-        return infer_current(obs, index)
 
     def submit_observation():
         nonlocal requests, pending_started
         pending_started = time.monotonic()
         # Establish identity BEFORE capture can fail (also on native Windows).
         observations[requests] = dict(observation_started_at_unix=time.time(), instruction=instruction)
-        if args.backend == "qmp":
-            future = inference_executor.submit(capture_and_infer, requests)
-        else:
-            # Keep native Windows observation/dispatch ordering unchanged.
-            obs = capture_observation(requests)
-            future = inference_executor.submit(infer_current, obs, requests)
+        # Match the original Windows barrier for every backend: the next
+        # observation is fully selected before the returned action can start.
+        # QMP transport latency remains capture cost; do not hide it by racing
+        # new input against the screenshot or shortening the action slices.
+        obs = capture_observation(requests)
+        future = inference_executor.submit(infer_current, obs, requests)
         requests += 1
         return future
 
@@ -272,8 +263,9 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             if pending is None and executing is None:
                 # An early reply waits for the current batch to finish. A late
                 # reply ends the idle wait immediately. Queue the next
-                # observation now: QMP captures in the inference worker,
-                # overlapping the returned action; Windows samples here.
+                # observation synchronously before dispatching the returned
+                # action, as in the original Windows pipeline. Only inference
+                # and the action batch overlap after that boundary.
                 if (args.max_steps == 0 or requests < args.max_steps) and retry.remaining() == 0:
                     if recovery_record is not None:
                         # Both workers are idle; no request or action can race
@@ -397,12 +389,15 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                     model_client, index, observations.pop(index, {}), cancelled=pending.cancelled()))
 
         cleanup('pending_record', retain_pending)
-        # Native Windows captures synchronously, before a Future exists.
+        # Both backends capture synchronously, before a Future exists.
         for index, metadata in observations.items():
             records.append(dict(metadata, observation_index=index, action_status="observation_error",
                                 inference_status="not_started", error_phase="capture",
+                                error=str(primary_error) if primary_error else 'Observation did not complete',
                                 error_chain=exception_details(primary_error) if primary_error else [],
                                 inference_finished_at_unix=time.time()))
+            emit(diagnostics, 'observation_failed', observation_index=index,
+                 error=exception_details(primary_error) if primary_error else None)
         for record in records:
             if record["action_status"] in {"queued", "executing"}:
                 record["action_status"] = "discarded"

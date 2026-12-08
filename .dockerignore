@@ -29,6 +29,7 @@ server/logs
 server/execution_data
 
 **/*.safetensors
+**/*.onnx
 **/*.pt
 **/*.pth
 **/*.ckpt

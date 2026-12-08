@@ -7,7 +7,7 @@
 
 ## Linux / QEMU installation
 
-Use a separate Windows VM and a separate client container; do not rebuild the root server image. The shipped QEMU definition reuses an already installed secure-boot/TPM guest. See [VM preparation and resource checks](../../deploy/qemu/README.md) before starting it. Set its virtual display to **1920×1080** in Windows Settings → System → Display; noVNC must show that display. The synthetic test script can set this resolution for a desktop test.
+Use a separate Windows VM and a separate client container; do not rebuild the root server image. The shipped QEMU definition reuses an already installed secure-boot/TPM guest. See [VM preparation and resource checks](../../deploy/qemu/README.md) before starting it. The supplied VM defaults to **1920×1080**. QMP also supports **2560×1440** when advertised by the virtual display (for VirtIO, `VGA=virtio,xres=2560,yres=1440` can expose it). Select and verify the actual Windows mode and QMP image size before starting the client; changing only the game window is insufficient. Keep the resolution fixed during capture. The synthetic desktop acceptance script still uses 1080p.
 
 1. Copy `client/deploy.env.example` and `client/.env.example` into a private directory outside the checkout. Set permissions to 0600. Set `WINDOWS_VM_RUNTIME`, `LUMINE_CLIENT_ENV`, `LUMINE_IO_GID` and your LAN DNS in the deployment file. In the model file set `MODEL_API_URL=http://<model-host>.lan:8000/v1/chat/completions`; retain `.lan` in `NO_PROXY` and `no_proxy`. No remote service changes are made.
 2. The VM runtime must contain its existing `storage/`, private `windows.env`, and `control/`; create a separate `frames/` directory. `/logs` uses the `lumine-client-logs` named volume with non-root permissions prepared by the image. QEMU and client must see the same frames directory as `/frames`. Give the trusted host IO group write/execute access to `control/` and `frames/` (directories 2770), and use `LUMINE_IO_GID` for that numeric group. Parent runtime stays 0700. Do not chmod the whole guest disk tree or make QMP world-accessible.
@@ -54,7 +54,7 @@ Six-slice batches target 200 ms. Distinguish response latency, batch execution/h
 
 QMP automatically selects a relative pointer for evaluation so movement and buttons reach the same device, then restores the prior mode when stopping. The protected pointer recovery record survives SIGKILL and is handled by `client.sh release`; see [configuration](CONFIGURATION.md#linux-qemu). A [native local SPICE window](../../deploy/qemu/README.md#native-local-console) is available independently of client lifecycle.
 
-Rebuild the client image after updating the capture code. QMP observations now capture on demand in the inference worker, overlapping action execution on an absolute-deadline input clock; logs include capture duration and conservatively timestamp frame age from request start. See [capture timing](CONFIGURATION.md#linux-qemu).
+Rebuild the client image after updating the capture code. QMP continuously captures on a background worker; each observation synchronously selects the latest healthy frame before submitting inference and dispatching the previous response, matching Windows ordering and per-slice relative timing; logs include capture duration and conservatively timestamp frame age from request start. See [capture timing](CONFIGURATION.md#linux-qemu).
 
 ### Exact per-second throughput recording (Linux/QMP)
 

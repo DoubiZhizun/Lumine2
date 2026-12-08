@@ -29,8 +29,16 @@ class GameContext:
             self.recent.append(item)
             self.episodes.append(item)
 
-    def build(self,*,scope,goal,constraints,guidance,frames,messages,memories,now,last_output_error=None):
+    def build(self,*,scope,goal,constraints,guidance,frames,messages,memories,now,last_output_error=None,
+              cognition=None,actor_thoughts=(),workpad=None,ocr_observations=(),ocr_status=None):
         cfg=self.config
+        if cfg.decision_mode in {'stateful','workspace'}:
+            from .stateful import build_context
+            return build_context(self,scope=scope,goal=goal,constraints=constraints,
+                                 guidance=visible_instruction(guidance),frames=frames,messages=messages,
+                                 memories=memories,now=now,last_output_error=last_output_error,
+                                 cognition=cognition,actor_thoughts=actor_thoughts,workpad=workpad,
+                                 ocr_observations=ocr_observations,ocr_status=ocr_status)
         notes=[{k:m[k] for k in ('id','kind','text','confidence','source_round','created') if k in m} for m in memories]
         checkpoint={"game_scope":scope,"user_goal_verbatim":goal,"user_constraints_verbatim":constraints,
                     "visual_history":[visual_note(v) for v in self.episodes],"relevant_memories":notes,

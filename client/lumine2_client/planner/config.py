@@ -20,6 +20,16 @@ class PlannerConfig:
     refresh_observations: int = 40
     actor_instruction_mode: str = "thought_prefix"
     actor_mode: str = "external"
+    decision_mode: str = "visual"
+    observation_mode: str = "visual"
+    ocr_url: str = ""
+    ocr_socket: str = ""
+    ocr_timeout_seconds: float = 2.0
+    ocr_max_age_seconds: float = 6.0
+    ocr_history_limit: int = 4
+    belief_limit: int = 24
+    actor_thought_limit: int = 6
+    actor_thought_text_chars: int = 1000
     retry_max_interval_seconds: float = 60.0
     actor_stall_timeout_seconds: float = 20.0
     startup_timeout_seconds: float = 30.0
@@ -44,14 +54,16 @@ class PlannerConfig:
         integer_fields = ("max_output_tokens", "refresh_observations", "recent_rounds",
                           "episode_limit", "memory_limit", "memory_capacity", "context_text_bytes",
                           "image_limit", "round_limit", "artifact_bytes", "database_bytes",
-                          "consecutive_failure_limit", "max_subscribers")
+                          "consecutive_failure_limit", "max_subscribers", "belief_limit",
+                          "actor_thought_limit", "actor_thought_text_chars", "ocr_history_limit")
         for name in integer_fields:
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
         for name in ("interval_seconds", "sample_seconds", "request_timeout_seconds",
                      "max_frame_age_seconds", "max_result_age_seconds",
-                     "recent_seconds", "runtime_hours", "actor_stall_timeout_seconds", "startup_timeout_seconds"):
+                     "recent_seconds", "runtime_hours", "actor_stall_timeout_seconds", "startup_timeout_seconds",
+                     "ocr_timeout_seconds", "ocr_max_age_seconds"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
@@ -61,6 +73,20 @@ class PlannerConfig:
             raise ValueError("actor_instruction_mode must be thought_prefix, system_goal or user_plan")
         if self.actor_mode not in {'instant', 'adaptive', 'external'}:
             raise ValueError('actor_mode must be instant, adaptive or external')
+        if self.decision_mode not in {'visual', 'stateful', 'workspace'}:
+            raise ValueError('decision_mode must be visual, stateful or workspace')
+        if self.decision_mode in {'stateful','workspace'} and self.actor_mode != 'adaptive':
+            raise ValueError('cognition decisions require adaptive actor')
+        if self.decision_mode == 'workspace' and self.reasoning_effort != 'none':
+            raise ValueError('workspace decisions require reasoning_effort=none')
+        if self.observation_mode not in {'visual','ocr'}:
+            raise ValueError('observation_mode must be visual or ocr')
+        if self.observation_mode == 'ocr' and (self.decision_mode not in {'stateful','workspace'} or not (self.ocr_url or self.ocr_socket)):
+            raise ValueError('OCR observations require cognition and an OCR endpoint')
+        if self.ocr_socket and (not isinstance(self.ocr_socket,str) or not Path(self.ocr_socket).is_absolute() or '\x00' in self.ocr_socket):
+            raise ValueError('ocr_socket must be an absolute local socket path')
+        if self.ocr_history_limit > 8:
+            raise ValueError('ocr_history_limit must be <= 8')
         if self.actor_instruction_mode == 'thought_prefix' and self.actor_mode not in {'adaptive','external'}:
             raise ValueError('thought_prefix requires SASH reasoning history')
         if self.actor_mode=='external' and self.actor_instruction_mode!='thought_prefix':
@@ -76,9 +102,9 @@ class PlannerConfig:
             raise ValueError("Invalid HTTP port")
         if not self.host or not self.model:
             raise ValueError("host and model are required")
-        for name in ("api_url", "fault_event_url"):
+        for name in ("api_url", "fault_event_url", "ocr_url"):
             value = getattr(self, name)
-            if not value and name == "fault_event_url":
+            if not value and name in {"fault_event_url", "ocr_url"}:
                 continue
             u = urlsplit(value)
             if u.scheme not in {"http", "https"} or not u.hostname or u.username or u.password or u.query or u.fragment:

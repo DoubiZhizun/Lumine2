@@ -98,6 +98,10 @@ class PlannerStore:
         with self.transaction() as db:
             db.execute("INSERT OR REPLACE INTO state VALUES (?,?)", (key, encoded(value)))
 
+    def save_states(self, values):
+        with self.transaction() as db:
+            db.executemany("INSERT OR REPLACE INTO state VALUES (?,?)",[(k,encoded(v)) for k,v in values.items()])
+
     def _asset(self, data):
         digest = hashlib.sha256(data).hexdigest()
         path = self.assets / digest

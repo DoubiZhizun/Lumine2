@@ -55,7 +55,7 @@ def validate_decision(value):
     return value
 
 
-def parse_response(body):
+def parse_response(body, decision_mode='visual', *, reasoning_effort='none', observation_mode='visual'):
     if not isinstance(body, dict) or body.get("status") != "completed":
         if isinstance(body,dict) and body.get('status')=='incomplete':
             reason=(body.get('incomplete_details') or {}).get('reason','unknown')
@@ -73,7 +73,23 @@ def parse_response(body):
                     raise ValueError("Provider refused the request")
         elif item.get("type") not in {"reasoning"}:
             raise ValueError("Unexpected tool or output item")
-    return validate_decision(json.loads("".join(texts)))
+    value = json.loads("".join(texts))
+    if decision_mode in {'stateful','workspace'}:
+        if (reasoning_effort == 'none' and
+                ((body.get('usage') or {}).get('output_tokens_details') or {}).get('reasoning_tokens',0) != 0):
+            raise ValueError('Stateful fixed-cadence decisions require zero DeepSeek reasoning tokens')
+        if observation_mode=='ocr' and decision_mode=='stateful':
+            from .stateful import validate_ocr_stateful_decision
+            return validate_ocr_stateful_decision(value)
+        if decision_mode=='workspace':
+            if observation_mode=='ocr':
+                from .stateful import validate_ocr_decision
+                return validate_ocr_decision(value)
+            from .stateful import validate_workspace_decision
+            return validate_workspace_decision(value)
+        from .stateful import validate_decision as validate_stateful
+        return validate_stateful(value)
+    return validate_decision(value)
 
 
 class PlanUnavailable(Exception):

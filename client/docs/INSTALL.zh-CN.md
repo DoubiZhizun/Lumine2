@@ -7,7 +7,7 @@
 
 ## Linux / QEMU 安装
 
-Windows 虚拟机与 client 分为两个容器，不重建根目录 server 镜像。QEMU 定义复用已有安全启动/TPM 客体；先读 [虚拟机准备与资源检查](../../deploy/qemu/README.zh-CN.md)。在 Windows 设置→系统→屏幕中设置虚拟显示为 **1920×1080**，noVNC 应能显示该桌面。合成测试脚本也可为桌面测试设置此分辨率。
+Windows 虚拟机与 client 分为两个容器，不重建根目录 server 镜像。QEMU 定义复用已有安全启动/TPM 客体；先读 [虚拟机准备与资源检查](../../deploy/qemu/README.zh-CN.md)。默认虚拟显示为 **1920×1080**；虚拟屏实际提供模式时，QMP也支持 **2560×1440**（VirtIO可用 `VGA=virtio,xres=2560,yres=1440` 提供）。启动前选定并核对Windows实际模式及QMP图像尺寸，不能只改游戏窗口；采集中保持分辨率固定。合成桌面验收脚本仍用1080p。
 
 1. 将 `client/deploy.env.example` 和 `client/.env.example` 复制到仓库外的私有目录，权限 0600。部署文件设置 `WINDOWS_VM_RUNTIME`、`LUMINE_CLIENT_ENV`、`LUMINE_IO_GID` 与 LAN DNS；模型文件设置 `MODEL_API_URL=http://<模型主机>.lan:8000/v1/chat/completions`，`NO_PROXY`、`no_proxy` 保留 `.lan`。不改远端服务。
 2. 运行目录应保留 `storage/`、私有 `windows.env` 与 `control/`，新建独立 `frames/` 目录；`/logs` 使用命名数据卷 `lumine-client-logs`，镜像预设非 root 写入权限。QEMU 与 client 将同一帧目录挂载为 `/frames`。让可信本机 IO 组对 `control/`、`frames/`有读写/进入权限（目录 2770），将该数字组号填入 `LUMINE_IO_GID`。运行父目录保持 0700，不全树修改磁盘权限，不将 QMP 设为全员可写。
@@ -54,7 +54,7 @@ client/scripts/client.sh stop
 
 QMP评测自动选择相对指针，保证移动和按钮进入同一设备，停止后恢复原模式；受保护的指针记录可在SIGKILL后由 `client.sh release` 恢复，见[配置](CONFIGURATION.zh-CN.md#linux-qemu)。可选[本机SPICE原生窗口](../../deploy/qemu/README.zh-CN.md#native-local-console)与client生命周期独立。
 
-更新取图代码后须重建client镜像。QMP观察现由推理线程按需采集，与绝对截止时间驱动的动作执行并行；日志包含采集耗时，帧龄从请求开始保守计时。见[取图计时](CONFIGURATION.zh-CN.md#linux-qemu)。
+更新取图代码后须重建client镜像。QMP现后台持续采集，观察时同步选择最新健康帧后才提交推理及上一轮动作，与Windows沿用相同顺序及逐片相对计时；日志包含采集耗时，帧龄从请求开始保守计时。见[取图计时](CONFIGURATION.zh-CN.md#linux-qemu)。
 
 ### 每秒吞吐记录（Linux/QMP）
 

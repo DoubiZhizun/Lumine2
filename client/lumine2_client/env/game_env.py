@@ -192,6 +192,10 @@ class GeneralGameEnv(gym.Env):
     def _get_obs(self):
         return self._read_observation()[0]
 
+    def _observation_metadata(self):
+        """Backend metadata selected under frame_lock with the frame copy."""
+        return {}
+
     def _read_observation(self, *, check_age=True, after_frame_id=None,
                           captured_after=None, on_stale=None):
         self._check_stop()
@@ -222,6 +226,7 @@ class GeneralGameEnv(gym.Env):
                             "observation_captured_at_unix": self.frame_captured_at_unix,
                             "observation_frame_id": self.frame_num,
                             "observation_age_ms": age * 1000,
+                            **self._observation_metadata(),
                         }
             if stale_age is not None and not stale_reported:
                 stale_reported = True

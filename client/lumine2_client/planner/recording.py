@@ -19,7 +19,7 @@ class StateMirror:
     A failed disk mirror cannot stop planning. Acknowledgements expose whether
     state is still persistent instead of falsely promising durable delivery.
     """
-    WRITES = {'save_state', 'enqueue_message', 'claim_messages', 'settle_messages',
+    WRITES = {'save_state', 'save_states', 'enqueue_message', 'claim_messages', 'settle_messages',
               'remember', 'fault', 'fault_attempt', 'prune_state'}
 
     def __init__(self, root, config):

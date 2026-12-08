@@ -14,6 +14,7 @@ import uuid
 
 import cv2
 import numpy as np
+from gymnasium import spaces
 
 from lumine2_client.env.game_env import GeneralGameEnv
 from lumine2_client.env.qmp import QMP
@@ -165,6 +166,9 @@ class QMPGameEnv(GeneralGameEnv):
         self.diagnostics = diagnostics
         self._capture_sequence = 0
         self._capture_state = None
+        self._capture_stop = threading.Event()
+        self._capture_thread = None
+        self._selected_native_frame = None
         if not target_ready:
             raise ValueError('Inspect the virtual console and confirm --target-ready before input')
         self._frame_dir = Path(frame_dir)
@@ -176,9 +180,6 @@ class QMPGameEnv(GeneralGameEnv):
         self._local_frame = self._frame_dir / self._frame_name
         self._guest_frame = str(guest / self._frame_name)
         self._capture_duration_ms = None
-        self._next_slice_deadline = None
-        self._slice_clock_thread = None
-        self._action_clock_rebases = 0
         self._closed_qmp = False
         # Advisory process lock survives neither exit nor container deletion.
         self._owner = (Path(qmp_socket).parent / 'lumine-input.lock').open('a')
@@ -215,10 +216,42 @@ class QMPGameEnv(GeneralGameEnv):
 
     def _init_capture(self):
         self._capture_frame()
+        self.observation_space = spaces.Box(low=0, high=255,
+                                            shape=self.frame_buffer.shape, dtype=np.uint8)
+        self._capture_thread = threading.Thread(target=self._capture_loop,
+                                                name='qmp-capture', daemon=True)
+        self._capture_thread.start()
+
+    def _capture_loop(self):
+        # WGC produces frames independently of observation requests. Match
+        # that latest-frame cache at the nominal 30-Hz action cadence, rather
+        # than paying a full screendump between every two action batches.
+        period = self.action_duration
+        deadline = time.monotonic() + period
+        try:
+            while not self._capture_stop.wait(max(0, deadline-time.monotonic())):
+                self._check_stop()
+                self._capture_frame()
+                deadline += period
+                if deadline < time.monotonic():
+                    deadline = time.monotonic()  # No replay of missed captures.
+        except KeyboardInterrupt:
+            pass
+        except Exception as exc:
+            self._capture_failed(exc)
+        finally:
+            self.capture_closed.set()
+
+    def _stop_capture(self):
+        self._capture_stop.set()
+        if self._capture_thread is not None:
+            self._capture_thread.join(timeout=self.qmp.timeout + 1)
+            if self._capture_thread.is_alive():
+                raise RuntimeError('QMP capture worker did not stop within its transport timeout')
 
     def _capture_frame(self):
-        # Capture at the observation boundary instead of reading a periodic
-        # 5-Hz cache, which otherwise adds 0..200 ms of independent frame age.
+        # Only the capture producer calls this; observations copy the latest
+        # completed frame. Publish pixels, raw bytes and metadata atomically.
         self._check_stop()
         started, started_at = time.monotonic(), time.time()
         self._capture_sequence = getattr(self, '_capture_sequence', 0) + 1
@@ -239,8 +272,11 @@ class QMPGameEnv(GeneralGameEnv):
             frame = cv2.imdecode(np.frombuffer(raw_frame, dtype=np.uint8), cv2.IMREAD_COLOR)
             capture.update(read_decode_ms=(time.monotonic() - reading) * 1000,
                            shape=list(frame.shape) if frame is not None else None)
-            if frame is None or frame.shape != (1080, 1920, 3):
-                raise RuntimeError('QMP virtual display must be 1920x1080 BGR; inspect Windows display settings')
+            if frame is None or frame.shape not in ((1080, 1920, 3), (1440, 2560, 3)):
+                raise RuntimeError('QMP virtual display must be 1920x1080 or 2560x1440 BGR; inspect Windows display settings')
+            previous_shape = getattr(self, '_native_frame_shape', None)
+            if previous_shape is not None and frame.shape != previous_shape:
+                raise RuntimeError('QMP virtual display changed resolution during capture; stop and inspect Windows display settings')
             if time.monotonic() - started > self.max_frame_age_seconds:
                 raise RuntimeError('QMP screenshot exceeded freshness limit')
             self._check_stop()
@@ -248,11 +284,19 @@ class QMPGameEnv(GeneralGameEnv):
             # latency must remain visible rather than resetting frame age.
             capture['phase'] = 'store_frame'
             storing = time.monotonic()
-            self._store_frame(frame, captured_monotonic=started, captured_at_unix=started_at)
-            self._native_frame = raw_frame
-            capture['store_ms'] = (time.monotonic() - storing) * 1000
-            self._capture_duration_ms = (time.monotonic() - started) * 1000
-            capture.update(status='completed', phase='completed', frame_id=self.frame_num)
+            snapshot = frame.copy()
+            with self.frame_lock:
+                self.frame_buffer = snapshot
+                self.frame_num += 1
+                self.frame_captured_monotonic = started
+                self.frame_captured_at_unix = started_at
+                self._native_frame_shape = frame.shape
+                self._native_frame = raw_frame
+                capture['store_ms'] = (time.monotonic() - storing) * 1000
+                self._capture_duration_ms = (time.monotonic() - started) * 1000
+                capture.update(status='completed', phase='completed', frame_id=self.frame_num,
+                               total_ms=self._capture_duration_ms)
+                self._published_capture = dict(capture)
         except BaseException as exc:
             capture.update(status='cancelled' if isinstance(exc, KeyboardInterrupt) else 'error',
                            error=exception_details(exc))
@@ -273,58 +317,20 @@ class QMPGameEnv(GeneralGameEnv):
                     freshness_limit_ms=self.max_frame_age_seconds * 1000,
                     qmp=self.qmp.diagnostic_snapshot())
 
-    def _get_obs(self):
-        self._capture_frame()
-        return super()._get_obs()
-
-    def observe(self):
-        # Refresh before the inherited stale-frame guard, including after a
-        # long model response. Failed captures can never reuse the old cache.
-        self._capture_frame()
-        frame, metadata = super().observe()
-        metadata['observation_capture_duration_ms'] = self._capture_duration_ms
-        metadata['capture_id'] = self._capture_sequence
-        metadata['capture_timing'] = dict(self._capture_state)
-        return frame, metadata
+    def _observation_metadata(self):
+        self._selected_native_frame = self._native_frame
+        capture = dict(self._published_capture)
+        return dict(observation_capture_duration_ms=capture['total_ms'],
+                    capture_id=capture['capture_id'], capture_timing=capture)
 
     def native_screenshot(self):
         """Immutable bytes from the same capture; no reread or JPEG compression."""
-        return getattr(self, '_native_frame', None)
+        return self._selected_native_frame
 
-    def step(self, action, *, keep_inputs=None):
-        # One monotonic 30-Hz clock covers all six slices, including checks,
-        # input RPCs and waits. Each batch starts a new 200-ms window so a
-        # late reply cannot shorten its first slice to recover the old phase.
-        # Native Windows retains its existing timer.
-        now = time.monotonic()
-        self._action_clock_rebases = 0
-        self._next_slice_deadline = now + self.action_duration
-        self._slice_clock_thread = threading.get_ident()
-        try:
-            return super().step(action, keep_inputs=keep_inputs)
-        finally:
-            self._slice_clock_thread = None
-
-    def _execute_one_step(self, action):
-        now = time.monotonic()
-        if self._next_slice_deadline <= now:
-            self._next_slice_deadline = now + self.action_duration
-            self._action_clock_rebases += 1
-        try:
-            return super()._execute_one_step(action)
-        finally:
-            self._next_slice_deadline += self.action_duration
-
-    def _wait(self, seconds):
-        if self._slice_clock_thread == threading.get_ident():
-            now = time.monotonic()
-            if self._next_slice_deadline <= now:
-                # An expensive input/check overran a slot. Give this action
-                # a full new interval rather than bursting through old ones.
-                self._next_slice_deadline = now + self.action_duration
-                self._action_clock_rebases += 1
-            seconds = self._next_slice_deadline - now
-        return super()._wait(seconds)
+    # step(), _execute_one_step() and _wait() deliberately use the original
+    # Windows scheduler in GeneralGameEnv. Each slice starts its own interval
+    # after the initial input check; an overrun never compresses later slices
+    # or adds a new full interval to an already overrun slice.
 
     def reset(self, seed=None, options=None):
         self._check_stop()
@@ -356,7 +362,9 @@ class QMPGameEnv(GeneralGameEnv):
         if self._closed_qmp:
             return
         failures = []
+        self._capture_stop.set()
         phases = [('environment_release', super().close),
+                  ('capture_worker', self._stop_capture),
                   ('held_input_release', self.inputs.release_all),
                   ('pointer_restore', self._pointer.restore if self._pointer is not None else lambda: None),
                   ('qmp_close', self.qmp.close),

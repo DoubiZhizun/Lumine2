@@ -178,7 +178,7 @@ def run_evaluation(run_loop, argv=None):
                 from lumine2_client.planner.learning import GOAL_MARKER
                 if planner_config is not None: client.timeout = min(client.timeout, planner_config.actor_stall_timeout_seconds)
                 system_prompt = build_system_prompt(
-                    prompt, (GOAL_MARKER
+                    prompt, ((GOAL_MARKER + ('\n用户总目标：' + args.instruction if planner_config.decision_mode in {'stateful','workspace'} else ''))
                              if planner_config is not None else args.instruction), server_config.get("reasoning_history_rounds"))
                 model = InterruptibleModel(client, stop)
                 # Reset before the countdown so server setup cannot consume switch time.

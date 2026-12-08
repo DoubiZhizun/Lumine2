@@ -189,7 +189,7 @@ class BackendTests(unittest.TestCase):
         env.qmp=Mock();env.qmp.call.return_value={'running':True}
         return env
 
-    def test_observe_refreshes_after_idle_and_preserves_capture_latency(self):
+    def test_observe_reads_latest_completed_capture_without_new_screendump(self):
         env=self.capture_env()
         def transport(command,args=None):
             if command=='screendump':time.sleep(.02)
@@ -198,7 +198,9 @@ class BackendTests(unittest.TestCase):
         frames=[np.full((1080,1920,3),n,dtype=np.uint8) for n in (21,42)]
         with patch.object(Path, 'read_bytes', return_value=b'native-ppm'), \
                 patch('lumine2_client.env.qmp_env.cv2.imdecode',side_effect=frames):
-            first,one=env.observe();second,two=env.observe()
+            env._capture_frame();first,one=env.observe()
+            env._capture_frame();second,two=env.observe()
+        self.assertEqual(sum(c.args[0]=='screendump' for c in env.qmp.call.call_args_list),2)
         self.assertEqual((int(first[0,0,0]),int(second[0,0,0])),(21,42))
         self.assertGreater(two['observation_frame_id'],one['observation_frame_id'])
         self.assertGreaterEqual(two['observation_age_ms'],20)
@@ -206,23 +208,38 @@ class BackendTests(unittest.TestCase):
         self.assertLess(two['observation_age_ms'],env.max_frame_age_seconds*1000)
 
     def test_capture_reuses_exact_native_ppm_bytes(self):
-        env=self.capture_env()
         import tempfile
-        raw=b'P6\n1920 1080\n255\n'+b'\x01\x02\x03'*(1920*1080)
-        with tempfile.TemporaryDirectory() as directory:
-            env._local_frame=Path(directory)/'capture.ppm'
-            env._local_frame.write_bytes(raw)
-            frame,metadata=env.observe()
-        self.assertEqual(frame.shape,(1080,1920,3))
-        self.assertEqual(frame[0,0].tolist(),[3,2,1])
-        self.assertEqual(env.native_screenshot(),raw)
-        self.assertGreater(metadata['capture_id'],0)
+        for width,height in ((1920,1080),(2560,1440)):
+            with self.subTest(size=(width,height)):
+                env=self.capture_env()
+                raw=f'P6\n{width} {height}\n255\n'.encode()+b'\x01\x02\x03'*(width*height)
+                with tempfile.TemporaryDirectory() as directory:
+                    env._local_frame=Path(directory)/'capture.ppm'
+                    env._local_frame.write_bytes(raw)
+                    env._capture_frame()
+                    frame,metadata=env.observe()
+                self.assertEqual(frame.shape,(height,width,3))
+                self.assertEqual(frame[0,0].tolist(),[3,2,1])
+                self.assertEqual(env.native_screenshot(),raw)
+                self.assertGreater(metadata['capture_id'],0)
+
+    def test_resolution_change_during_capture_refuses_cached_observations_and_inputs(self):
+        env=self.capture_env()
+        frames=[np.zeros(shape,dtype=np.uint8) for shape in ((1080,1920,3),(1440,2560,3))]
+        with patch.object(Path,'read_bytes',return_value=b'native-ppm'), \
+                patch('lumine2_client.env.qmp_env.cv2.imdecode',side_effect=frames):
+            env._capture_frame()
+            with self.assertRaisesRegex(RuntimeError,'changed resolution'):env._capture_frame()
+        self.assertEqual(env.frame_num,2)
+        with self.assertRaisesRegex(RuntimeError,'Capture failed'):env.observe()
+        with self.assertRaisesRegex(RuntimeError,'Capture failed'):env._assert_game_focus()
 
     def test_capture_failure_cannot_fall_back_to_cached_frame(self):
         env=self.capture_env()
         with patch.object(Path, 'read_bytes', return_value=b'native-ppm'), \
                 patch('lumine2_client.env.qmp_env.cv2.imdecode',return_value=None):
-            with self.assertRaisesRegex(RuntimeError,'1920x1080'):env.observe()
+            with self.assertRaisesRegex(RuntimeError,'1920x1080'):env._capture_frame()
+        with self.assertRaisesRegex(RuntimeError,'Capture failed'):env.observe()
         self.assertTrue(env.capture_closed.is_set())
         self.assertEqual(env.frame_num,1)
         with self.assertRaisesRegex(RuntimeError,'Capture failed'):env._assert_game_focus()
@@ -233,43 +250,85 @@ class BackendTests(unittest.TestCase):
         env.qmp.call.side_effect=transport
         with patch.object(Path, 'read_bytes', return_value=b'native-ppm'), \
                 patch('lumine2_client.env.qmp_env.cv2.imdecode',return_value=env.frame_buffer):
-            with self.assertRaises(KeyboardInterrupt):env.observe()
+            with self.assertRaises(KeyboardInterrupt):env._capture_frame()
         self.assertEqual(env.frame_num,1)
 
-    def clock_env(self,clock):
+    def test_background_publish_cannot_change_the_selected_native_screenshot(self):
+        env=self.capture_env()
+        frames=[np.full((1080,1920,3),n,dtype=np.uint8) for n in (21,42)]
+        with patch.object(Path,'read_bytes',side_effect=[b'first-ppm',b'second-ppm']), \
+                patch('lumine2_client.env.qmp_env.cv2.imdecode',side_effect=frames):
+            env._capture_frame();first,one=env.observe()
+            env._capture_frame()
+            self.assertEqual(env.native_screenshot(),b'first-ppm')
+            second,two=env.observe()
+        self.assertEqual((int(first[0,0,0]),int(second[0,0,0])),(21,42))
+        self.assertEqual(env.native_screenshot(),b'second-ppm')
+        self.assertNotEqual(one['capture_id'],two['capture_id'])
+
+    def test_background_capture_failure_refuses_cached_observations_and_inputs(self):
+        env=self.capture_env();env._capture_stop=threading.Event()
+        env._capture_frame=Mock(side_effect=RuntimeError('test capture worker failed'))
+        env._capture_thread=threading.Thread(target=env._capture_loop)
+        env._capture_thread.start();env._capture_thread.join(1)
+        self.assertFalse(env._capture_thread.is_alive())
+        self.assertTrue(env.capture_closed.is_set())
+        with self.assertRaisesRegex(RuntimeError,'Capture failed'):env.observe()
+        with self.assertRaisesRegex(RuntimeError,'Capture failed'):env._assert_game_focus()
+
+    def test_capture_worker_stop_interrupts_its_idle_wait_and_joins(self):
+        env=self.capture_env();env._capture_stop=threading.Event();env.qmp.timeout=.1
+        captured=threading.Event()
+        env._capture_frame=Mock(side_effect=captured.set)
+        env._capture_thread=threading.Thread(target=env._capture_loop)
+        env._capture_thread.start()
+        self.assertTrue(captured.wait(1))
+        env._stop_capture()
+        self.assertFalse(env._capture_thread.is_alive())
+
+    def clock_env(self,clock,*,initial_check=0,wakeup_lateness=0):
         env=QMPGameEnv.__new__(QMPGameEnv)
         env.__dict__.update(self.make_env().__dict__)
-        env._next_slice_deadline=None;env._slice_clock_thread=None
-        env._action_clock_rebases=0
-        def check():clock[0]+=.001;return False
+        checks=[]
+        def check():
+            if not checks:clock[0]+=initial_check
+            checks.append(clock[0]);return False
         env._assert_game_focus=check
         class Timer:
-            def wait(self,seconds,stop):clock[0]+=seconds;return False
+            def wait(self,seconds,stop):clock[0]+=seconds+wakeup_lateness;return False
         env._action_timer=Timer()
         return env
 
-    def test_qmp_absolute_slots_include_checks_without_shortening_late_batches(self):
-        clock=[0.0];env=self.clock_env(clock)
-        with patch('lumine2_client.env.qmp_env.time.monotonic',side_effect=lambda:clock[0]):
-            env.step([((0,0,0),[])]*6)
-            self.assertAlmostEqual(clock[0],.201,places=6)  # Final safety check.
-            clock[0]+=.025  # A late reply must still receive a full batch.
-            env.step([((0,0,0),[])]*6)
-        self.assertAlmostEqual(clock[0],.427,places=6)
-        self.assertEqual(env._action_clock_rebases,0)
+    def test_initial_check_does_not_shorten_first_slice(self):
+        clock=[0.0];env=self.clock_env(clock,initial_check=.012);events=[]
+        env.inputs.move_mouse=lambda dx,dy:events.append(clock[0]) or True
+        with patch('time.monotonic',side_effect=lambda:clock[0]):
+            env.step([((1,0,0),[])]*6)
+        self.assertAlmostEqual(events[0],.012)
+        for a,b in zip(events,events[1:]):self.assertAlmostEqual(b-a,1/30)
+        self.assertAlmostEqual(clock[0],.212)
 
-    def test_qmp_missed_slots_rebase_instead_of_bursting_stale_actions(self):
+    def test_late_wakeups_do_not_compress_later_slices(self):
+        clock=[0.0];env=self.clock_env(clock,wakeup_lateness=.001);events=[]
+        env.inputs.move_mouse=lambda dx,dy:events.append(clock[0]) or True
+        with patch('time.monotonic',side_effect=lambda:clock[0]):
+            env.step([((1,0,0),[])]*6)
+        for a,b in zip(events,events[1:]):self.assertAlmostEqual(b-a,1/30+.001)
+        self.assertAlmostEqual(clock[0],.206)
+
+    def test_overrun_slice_does_not_receive_an_extra_full_interval(self):
         clock=[0.0];env=self.clock_env(clock);events=[]
         def move(dx,dy):
-            if not events:clock[0]+=.09
-            events.append(clock[0]);return True
+            events.append(clock[0])
+            if len(events)==1:clock[0]+=.040
+            return True
         env.inputs.move_mouse=move
-        with patch('lumine2_client.env.qmp_env.time.monotonic',side_effect=lambda:clock[0]):
+        with patch('time.monotonic',side_effect=lambda:clock[0]):
             env.step([((1,0,0),[])]*6)
         self.assertEqual(len(events),6)
-        self.assertGreaterEqual(env._action_clock_rebases,1)
-        self.assertTrue(all(b-a>=.03 for a,b in zip(events,events[1:])))
-        self.assertGreater(clock[0],.28)
+        self.assertAlmostEqual(events[1],.040)
+        for a,b in zip(events[1:],events[2:]):self.assertAlmostEqual(b-a,1/30)
+        self.assertAlmostEqual(clock[0],.040+5/30)
 
     def test_logging_does_not_keep_nested_frames_without_opt_in(self):
         out=io.StringIO(); logger=StepLogger(out,record_frames=False,console_enabled=False)

@@ -143,6 +143,13 @@ def infer_action(model_client, frame, instruction, system_message,
             if not planner.current(plan):
                 action = []
                 record["planner_result_discarded"] = True
+            elif thought and external_thought is None:
+                receive_thought = getattr(planner,'observe_thought',None)
+                if receive_thought is not None:
+                    receive_thought(thought,observation_index,
+                                    captured_at=(observation_metadata or {}).get('observation_captured_at_unix'),
+                                    emitted_at=record['response_received_at_unix'],source='actor',
+                                    guidance_version=plan.get('plan_version'))
     except Exception as exc:
         if isinstance(exc, ModelReplyError):
             phase = 'parse'

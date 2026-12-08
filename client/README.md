@@ -25,7 +25,7 @@ client/scripts/client.sh remove
 
 Normal exit, errors and SIGINT/TERM release controlled keys/buttons. A private atomic held-input ledger in `control/` lets reconnect release only client-held inputs, without sending unrelated hotkey releases. SIGKILL or a broken QMP connection cannot guarantee key-up: stop the old process, run `client/scripts/client.sh release`, then inspect the console before reconnecting. The sole-client advisory lock prevents two cooperating clients; it does not arbitrate noVNC or other QMP users. Building/stopping/removing the client never manages the Windows container. QMP temporary frames are removed at exit. The flight recorder keeps up to 3,000 native PPM captures (QMP) or JPEGs (Windows), 108,000 per-slice actions and 24 hours of runtime events; see [logging and incident review](docs/LOGGING.md). No GPU capture backend is delivered in phase 1. See [QEMU](../deploy/qemu/README.md) and [game transfer](../deploy/qemu/GAME-TRANSFER.md).
 
-QMP fresh capture and inference now overlap action execution with an absolute-deadline input clock; [configuration](docs/CONFIGURATION.md#linux-qemu) explains capture latency and timing fields. QMP relative movement and clicks use one relative mouse, avoiding the absolute tablet's stale-coordinate snapback. The prior mode is restored on exit; the explicit recovery command also recovers it after a killed owner. See [configuration](docs/CONFIGURATION.md#linux-qemu) and the optional [local SPICE window](../deploy/qemu/README.md#native-local-console).
+QMP and Windows complete each observation before dispatching the previous response, then overlap inference with action execution. Both use the original per-slice relative clock; [configuration](docs/CONFIGURATION.md#linux-qemu) explains capture latency and timing fields. QMP relative movement and clicks use one relative mouse, avoiding the absolute tablet's stale-coordinate snapback. The prior mode is restored on exit; the explicit recovery command also recovers it after a killed owner. See [configuration](docs/CONFIGURATION.md#linux-qemu) and the optional [local SPICE window](../deploy/qemu/README.md#native-local-console).
 
 The default [flight recorder](docs/LOGGING.md) retains runtime events, per-slice actions, full model replies and screenshots in a private container volume. Actions and screenshots use count retention only; runtime events expire after 24 hours. Inspect counts with `client/scripts/client.sh logs summary`.
 
@@ -138,6 +138,10 @@ Dependencies flow from `run` → `cli` → `config` / `model` / `env`. `lumine2_
 After restructuring the package or changing its command entry point, rerun `python -m pip install -e .`.
 
 </details>
+
+## Standalone Windows WGC frequency probe
+
+[scripts/wgc_frequency_probe.py](scripts/wgc_frequency_probe.py) measures WGC callback delivery, intervals and the original client's BGR/cache processing without a model server. It writes numeric JSON only, saves no screenshots and injects no input. The default preserves the Windows update interval; a light mode omits Python postprocessing. See the [usage guide and measurement limits (Chinese)](scripts/WGC_PROBE.zh-CN.md).
 
 ## 4. License
 

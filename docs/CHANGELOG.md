@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-07 — QMP 1440p support and bounded overshoot comparison
+
+- Accept 2560×1440 alongside 1920×1080 BGR captures, initialize the observation space from the real frame shape, and reject resolution changes during an active capture. Preserve the 1280×720 model resize, mouse deltas, six slices, timers and capture cadence.
+- Verify exact native PPM reuse at both sizes and input/observation refusal after a mid-run size change. The isolated test image passed 109 regressions (106 passed, 3 skipped without PowerShell); the existing production image remains unchanged.
+- In an authorized 600-second 1440p/64Hz game run, record 2608 complete batches and a confirmed map-X overshoot. Image fits still show missing final movement slices; a 1.04-second screendump also blocked the action worker on the shared QMP lock. This is a reproduced limitation, not an overshoot fix. Stop the test and VM normally, restore the original client container/name and host GPU model, and preserve the separate test configuration/evidence. No commit or push.
+
+## 2026-12-07 — Standalone Windows WGC frequency probe
+
+- Add a standalone, bounded Windows script for comparing a physical machine with the VM: default client-style BGR/cache processing and 5-Hz cache reads, plus a light callback-only mode after the library's native readback. Preserve the Windows update interval unless explicitly overridden.
+- Report callback delivery rates, percentile gaps, BGR/cache costs, partial second buckets, display/library metadata and foreground PID counts. Write numeric JSON only, refuse output overwrite, stop capture on completion/Ctrl+C/errors, and never save frames or inject input. Frequency is not distinct-frame rate or input-to-image latency; source frame timestamps are not used.
+- Validate known timestamp boundaries, partial buckets, empty windows and stalls offline. Actual interactive Windows smoke: both modes complete5seconds, produce1920×1080/64Hz metadata with the game foreground for25/25samples, and stop normally. This verifies operation, not the user's5090 performance. No production client/server changes or restart.
+
+## 2026-12-07 — Restore Windows observation and action timing on QMP
+
+- Complete the next observation before dispatching the previous response on both backends, then overlap inference and action. Record inference start when its worker actually enters, rather than when queued.
+- Add bounded background QMP capture at the nominal 30-Hz action rate, selecting a consistent latest-frame image/raw-byte/metadata snapshot at observation time. A new full screendump is no longer paid between action batches.
+- Remove the QMP-specific absolute batch clock. Inherit the original Windows per-slice relative timing, including late wakeups and overruns; preserve six-slice parsing, key handoff and release/recovery semantics. Retain the original 1920×1080 / 64Hz virtual display.
+- Preserve synchronous capture failures in terminal records and runtime events even if input cleanup also fails. Cover early/late responses, capture-before-dispatch, initial status-check cost, late wakeups and overrun slices. Offline validation: 108 tests, 105 passed / 3 skipped without PowerShell. Real-backend synthetic acceptance is recorded separately; no real game/model quality claim.
+
 ## 2026-12-06 — Causal plan evaluation and repeated-failure budget
 
 - Final real-run check: the repeated-inspection budget triggered at19:29:22 CST; client/container exited1 and both peers stayed stopped. No automatic restart or new inference calls. Task prerequisites remain unverified.
@@ -96,3 +115,55 @@ Schema v4 has four fields:state_delta,instruction,say,memory. Remove action rece
 ## 2026-12-06 — stop gameplay and return the host GPU
 
 At operator request,stop client and local SPICE viewer before guest shutdown. Confirm noSPICE/VNC clients,client andQEMU exit0/noOOM;preserve guest disk/TPM andall logs. Return onlyPCI01:00.0/.1 to nvidia/snd_hda_intel,restore the existing host inference container and verify health plus a1024-dimensional GPU embedding. Keep gameplay manual/stopped. Synchronize the final client implementation on codex/dual-model-planner and preserve server changes on main;no credentials or runtime artifacts belong in Git.
+
+## 2026-12-08 — Stateful fixed-cadence decisions and native actor thoughts
+
+Add opt-in decision_mode=stateful/Schema v5, bounded replaceable working state, stable-id belief/memory corrections and retractions, provenance references and native actor thought deltas. Preserve DeepSeek none/tool_choice none at 4 seconds (2 seconds configurable); use adaptive actor and first-person hints, with original external thought-only delivery turns. Remove duplicate recent history in v5, preserve legacy v4 state separately, expose cognition in the authenticated web view and keep the initial goal in fixed actor context.
+
+Final image a752a695f133:119 offline tests,116 passed/3 no-pwsh skips. Real API schema smoke:2172 input/305 output tokens,zero reasoning,2.59 seconds, no game input. Client81bd2e3079da created/stopped with old container and config retained; ten-minute gameplay awaits explicit GPU handoff confirmation after automatic approval rejection. Server/CUDA image/dependencies unchanged. Host runbook records private evidence and rollback; this is not gameplay quality validation.
+
+
+### Later acceptance and host restoration (2026-12-08)
+
+Operator explicitly authorized the exact GPU handoff after the earlier approval rejection. Same client/actor ran a603.445-second window:142 accepted decisions,3 rejected malformed responses recovered,1 intent-revision discard;69 genuine native thoughts matched to raw actor logs,52 distinct external hints each delivered once,one fixed system andzero DeepSeek reasoning tokens.142 working-state updates,243 belief updates and9 retractions persisted;no new long-term memory was written,so its lifecycle remains offline-test coverage.2833 complete action batches,no genuine actor inference/control error. A finite observer was terminated by SIGTERM;the client/VM remained in the same run andthe active session completed the original deadline. Totals include startup/shutdown tail.
+
+Input1056337 (cached212224),output40771 tokens;still high. Event-banner andquest-category mistakes remained despite one authenticated acceptance correction;gameplay quality improvement is unproven. Client/Windows exited0/noOOM,inputs andpointer restored,onlytwo PCI functions returned;host inferencehealthy andreal1024D embedding plushuman controls verified. Newclient/VM staystopped,old rollbackobjects/logs preserved. Server/CUDA image unchanged. Host report:docs/reviews/2026-12-08-lumine2-stateful-adaptive-test.md in the admin workspace.
+
+
+## 2026-12-08 — Low thinking with a minimum four-second interval
+
+Enable configured reasoning in Schema v5;only final bounded JSON updates cognition or guides the adaptive actor. Keep none-mode zero-reasoning validation. Example:low,4096 combined reasoning+JSON tokens,30s request/32s source-result age/45s startup. No independent hard reasoning allocation or JSON reserve is claimed. Live-SSE compute deadline exhaustion is recoverable without committing or consuming inputs;genuine transport failures retain coupled exit. Single-flight scheduling andactor ownership unchanged.
+
+124 image tests:121 passed/3 no-pwsh skips.12 matched retained-input replays passed;low median4.214s,max11.373s,164–1578 reasoning tokens,andremaining semantic errors. Live 604.840s:117 accepted/4 rejected,31266 reasoning tokens,maxinflight1;actor completed74 batches during the longest planner round. Client/Windows exited0/noOOM;hostGPU/model andreal1024D embedding/human controls restored. Newdeployment remains stopped;old image/container/config andall state/logs preserved. Server anddependencies unchanged. Detailed report lives in the admin workspace at docs/reviews/2026-12-08-lumine2-low-thinking-test.md.
+
+
+## 2026-12-08 — Interruptible explicit workpad experiment
+
+Add opt-in workspace/Schema v6 with native thinking disabled. Keep one bounded, replaceable question/evidence/hypothesis/contradiction/next-check checkpoint, atomically saved with cognition_v5; use separate workpad_v1 and visual_history_v6. New user messages preempt only the active planner request; ordinary observations queue. Completed JSON alone commits; goal changes invalidate old checkpoints. Preserve adaptive actor ownership, fixed system/SASH, hint provenance and genuine shared-fault exit. Stateful/low remains available for rollback.
+
+134 image tests:131 passed/3 skipped, including a real stalled SSE socket, request-scoped cancellation, transaction rollback, restart and duplicate-message behavior. Twelve retained-input calls verify two-step continuation; semantic errors remain and can be reinforced. New experiment image46707e75094c and stopped client f48ec8deb347 retain the old low container/config. Live ten-minute validation follows under the host runbook; server/dependencies unchanged.
+
+### Live acceptance and host restoration (2026-12-08 13:03 CST)
+
+604.825-second window: 139 accepted decisions, 5 recoverable validation failures, one user-message preemption and one stop cancellation. A live HTTPS stream with 42 events was superseded without committing; the next request carried checkpoint 23 and the new message. All 139 checkpoint transitions match persisted state; 19 native actor thoughts were forwarded and 73 distinct hints injected. The actor executed 2847 batches, including 22 during the longest planner round. HTTP median 2.949s, maximum 4.878s; input 1,290,094, output 59,091, native reasoning 0. Gameplay remained at elemental-trace search; quality and cost improvement are unproven.
+
+Client and Windows exited normally; original PCI drivers/power and host GPU inference were restored, including a real finite 1024-dimensional embedding. Workspace remains deployed and stopped; low rollback objects and all state/logs remain. Server, dependencies and game input/display settings were unchanged. Full report: docs/reviews/2026-12-08-lumine2-workpad-test.md in the admin workspace.
+
+## 2026-12-08 — OCR-first global decisions and native-only thinking schedule
+
+Add opt-in observation_mode=ocr/Schema v7. A separate latest-frame worker reads CPU OCR through the existing control mount and an explicitly started SSH Unix socket; normal planner calls have text only. request_image consumes one next-call image attempt, with distinct ocr:/image:/thought: evidence ids and explicit invalid-reference feedback. Full local provenance, actor ownership, bounded state and old visual/low modes remain.
+
+Deploy RapidOCR3.10.1/ONNX Runtime1.32.0 in an independent pinned CPU environment on server loopback; model warmup precedes health. WITH_OCR=1 supports future full-image builds, which are deferred. External SASH episodes remain, while only native actor thoughts reset the forced-thinking interval; runtime restart and two GPU requests verify 0→1→2 across external hints.
+
+Final client image985e109f18c3/container b4a0b2661aec remains stopped with full workspace rollback retained. 144 client regressions:141 passed/3 no-pwsh skips;64 server CPU and26 protocol-build checks passed. 1Hz OCR60 calls:median149ms/P95 185ms/max236ms;45-second retained-frame integration:43 OCR/11 accepted planner rounds/four requested images/no fault. Matched input tokens fell21.6%, but task-category mistakes remain and no new gameplay test was run. Temporary tunnels closed; remote OCR remains available on container loopback. Admin report:docs/reviews/2026-12-08-lumine2-ocr-global-test.md.
+
+
+## 2026-12-08 — OCR native low thinking without explicit workpad
+
+Added Schema v8/stateful OCR with seven fields and no workspace field or workpad input. Native low reasoning uses bounded shared output and timeout budgets; user-message preemption and one-shot image requests are independent of workpad persistence. Archived workpad and cognition remain available for rollback. OCR retains the same four-result/six-second bounded recent window. Five new integration regressions cover absence of workpad/reasoning replay, image request consumption, OCR arrival during blocked inference, user preemption and rejection of workspace/partial responses. Final image tests: 149 total, 146 pass, 3 no-PowerShell skips. Deployment/live evidence is recorded in the admin workspace report.
+
+## 2026-12-08 — GPU OCR with actor-priority admission and CPU fallback
+
+Add isolated CUDA ONNX Runtime for PP-OCRv6 medium detection/recognition, finite recognition-width warmup, one-second/single-slot admission and per-stage actor-idle checks. Deferred GPU frames go to the independent CPU OCR, preserving frame identity. Measured 4411 actor requests; final 90-second replay returned all 90 OCR frames (3 CPU fallbacks), with action P95 134.979ms versus CPU baseline 134.956ms. This is contention evidence, not gameplay or hard GPU isolation.
+
+OCR weights are external mount data. Optional GPU builds install independent GPU/CPU environments and remove default ONNX weights bundled in the RapidOCR wheel within the installation layer. The host tunnel accepts either engine; the current client image's frame validation passed over the Unix SSH tunnel. Native low/stateful-v8 remains the selected planner setup. Full production CUDA rebuild remains deferred.

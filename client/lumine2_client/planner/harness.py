@@ -15,7 +15,7 @@ import requests
 
 from .context import GameContext
 from .protocol import PlanUnavailable, PROMPT_VERSION, SCHEMA_VERSION, parse_response
-from .provider import ProviderFailure
+from .provider import PlannerDeadlineExceeded, PlannerRequestCancelled, ProviderFailure, RequestCancellation
 from .store import encoded
 from .recording import HarnessStore
 from .learning import merge_receipt, normalized
@@ -53,10 +53,20 @@ class PlannerHarness:
         self.closed, self.wake, self.user_wake = threading.Event(), threading.Event(), threading.Event()
         self.feedback = queue.Queue(maxsize=2048)
         self.frames = deque(maxlen=64)
+        self.actor_thoughts = deque(maxlen=64)
+        self.actor_thought_sequence = self.actor_thought_cursor = 0
         self.last_sample = -float("inf")
         self.plan = None  # Instruction mailbox; versions only correlate delivery/logs.
         self.version = 0
         self.revision = 0
+        self.planner_input_revision = 0
+        self.active_request = None
+        self.workpad = None
+        self.request_image = False
+        self.ocr = None
+        if config.observation_mode=='ocr':
+            from .ocr import OCRWorker
+            self.ocr = OCRWorker(config, on_result=lambda value:self.store.event('ocr_frame',value))
         self.manual_pause = False
         self.fatal_error = None
         self.last_injected = None
@@ -69,18 +79,37 @@ class PlannerHarness:
         self.actor_probe = actor_probe
         self.last_model_error = None
         profile = {**(actor_profile or {}), 'instruction_mode': config.actor_instruction_mode,
-                   'actor_mode': config.actor_mode, 'policy': 'continuous-visual-v4'}
+                   'actor_mode': config.actor_mode,
+                   'policy': ('ocr-v8' if config.decision_mode=='stateful' else 'ocr-v7') if config.observation_mode=='ocr' else 'workspace-v6' if config.decision_mode=='workspace' else 'stateful-v5' if config.decision_mode == 'stateful' else 'continuous-visual-v4'}
         self.goal = self.store.state("goal", goal)
         self.constraints = self.store.state("constraints", [])
         for m in self.store.pending_intent():
             if m['kind'] == 'goal': self.goal = m['text']
             elif m['text'] not in self.constraints: self.constraints.append(m['text'])
         self.store.save_state("goal", self.goal)
-        self.context = GameContext(config, self.store.state("visual_history_v4", self.store.state("episodes_v3", [])))
+        self.cognition = None
+        self.schema_version, self.prompt_version = SCHEMA_VERSION, PROMPT_VERSION
+        if config.decision_mode in {'stateful','workspace'}:
+            from .stateful import Cognition, SCHEMA_VERSION as version, PROMPT_VERSION as prompt
+            self.cognition = Cognition(config,self.store.state('cognition_v5'))
+            self.schema_version,self.prompt_version = version,prompt
+        if config.decision_mode=='workspace':
+            from .stateful import restore_workpad, WORKSPACE_SCHEMA_VERSION, WORKSPACE_PROMPT_VERSION
+            self.workpad=restore_workpad(self.store.state('workpad_v1'))
+            if self.workpad and self.workpad.get('goal_fingerprint')!=hashlib.sha256(self.goal.encode()).hexdigest():
+                self.store.event('workpad_not_resumed',{'reason':'goal_changed','source_round':self.workpad.get('source_round')})
+                self.workpad=None
+            self.schema_version,self.prompt_version=WORKSPACE_SCHEMA_VERSION,WORKSPACE_PROMPT_VERSION
+        if config.observation_mode=='ocr':
+            from .stateful import OCR_SCHEMA_VERSION, OCR_PROMPT_VERSION, OCR_STATEFUL_SCHEMA_VERSION, OCR_STATEFUL_PROMPT_VERSION
+            self.schema_version,self.prompt_version = (OCR_STATEFUL_SCHEMA_VERSION,OCR_STATEFUL_PROMPT_VERSION) if config.decision_mode=='stateful' else (OCR_SCHEMA_VERSION,OCR_PROMPT_VERSION)
+        self.history_key = 'visual_history_v7' if self.ocr else 'visual_history_v6' if config.decision_mode=='workspace' else 'visual_history_v5' if self.cognition else 'visual_history_v4'
+        episodes = self.store.state(self.history_key,[] if self.cognition else self.store.state("episodes_v3",[]))
+        self.context = GameContext(config,episodes)
         self.last_round, self.last_request_started = None, None
         self.http = self.thread = None
         self._last_fault_delivery = -float("inf")
-        self.store.event("run_started", {"schema_version": SCHEMA_VERSION, "prompt_version": PROMPT_VERSION,
+        self.store.event("run_started", {"schema_version": self.schema_version, "prompt_version": self.prompt_version,
                          "run_id": self.run_id, "actor_session_id": actor_session_id,
                          "scope": scope, "config": config.public(), "restored_plan": False,
                          "actor_profile": profile,
@@ -102,6 +131,7 @@ class PlannerHarness:
         from .web import PlannerHTTP
         self.http = PlannerHTTP(self)
         self.http.start()
+        if self.ocr is not None:self.ocr.start()
         self.thread = threading.Thread(target=self._loop, name="game-planner", daemon=True)
         self.thread.start()
         return self
@@ -118,6 +148,8 @@ class PlannerHarness:
                                 "captured_monotonic": now-max(0, time.time()-stamp),
                                 "data_url": "data:image/jpeg;base64," + processed_base64})
             self.last_sample = now
+            frame = self.frames[-1]
+        if self.ocr is not None:self.ocr.offer(frame)
         self.wake.set()
 
     def check(self):
@@ -133,6 +165,24 @@ class PlannerHarness:
         if self.fatal_error:
             raise RuntimeError(f"Planner stopped: {self.fatal_error}")
 
+    def observe_thought(self, text, observation_index, *, captured_at=None, emitted_at=None,
+                        source='actor', guidance_version=None):
+        """Non-blocking native thought feed; planner prefills never count as actor reasoning."""
+        if self.cognition is None or source != 'actor' or not isinstance(text,str) or not text.strip():
+            return
+        with self.lock:
+            self.actor_thought_sequence += 1
+            item = {'seq':self.actor_thought_sequence,
+                    'ref':f'thought:{self.run_id[:8]}:{self.actor_thought_sequence}',
+                    'source':'actor_self_thought','actor_session_id':self.actor_session_id,
+                    'frame_id':f'{self.actor_session_id}:{observation_index}',
+                    'observation_index':observation_index,'captured_at':captured_at or time.time(),
+                    'emitted_at':emitted_at or time.time(),'guidance_version':guidance_version,
+                    'text':text[:self.config.actor_thought_text_chars],
+                    'truncated':len(text)>self.config.actor_thought_text_chars}
+            self.actor_thoughts.append(item)
+        self.store.event('actor_self_thought',item)
+
     def state(self):
         with self.lock:
             p = self.plan
@@ -145,10 +195,21 @@ class PlannerHarness:
                     "manual_pause": self.manual_pause, "fault": self.fatal_error,
                     "actor_instruction_mode": self.config.actor_instruction_mode,
                     "actor_mode": self.config.actor_mode,
+                    "decision_mode": self.config.decision_mode,
+                    "schema_version":self.schema_version,
+                    "workspace":json.loads(encoded(self.workpad)),
+                    "planner_input_revision":self.planner_input_revision,
+                    "planner_request_active":self.active_request is not None,
+                    "observation_mode":self.config.observation_mode,
+                    "request_image_pending":self.request_image,
+                    "ocr":self.ocr.snapshot() if self.ocr else None,
+                    "cognition": json.loads(encoded(self.cognition.value)) if self.cognition else None,
+                    "actor_thoughts": list(self.actor_thoughts)[-self.config.actor_thought_limit:],
+                    "actor_thought_count": self.actor_thought_sequence,
                     "last_model_error": self.last_model_error,
                     "actor_execution": "independent_loop",
                     "guidance_mode": 'current' if p else 'autonomous',
-                    "decision_policy": 'continuous_visual',
+                    "decision_policy": 'workspace' if self.config.decision_mode=='workspace' else 'stateful_visual' if self.cognition else 'continuous_visual',
                     "legacy_learning_in_context": False,
                     "lifecycle": {'actor': 'ready' if self.actor_connected else 'starting',
                                   'planner': 'ready' if self.planner_connected else 'starting',
@@ -244,9 +305,25 @@ class PlannerHarness:
                     if kind == "goal": self.goal = text
                     if kind == "constraint" and text not in self.constraints: self.constraints.append(text)
                 self.store.event("message_received", {"seq": row["seq"], "kind": kind, "revision": self.revision})
+                if kind == 'goal' and self.cognition is not None:
+                    with self.lock:
+                        self.cognition.value['state'] = None
+                        self.workpad=None
+                        self.request_image=False
+                        self.store.save_states({'cognition_v5':self.cognition.value,'workpad_v1':None})
+                self._supersede_request('user_message')
                 self.user_wake.set()
                 self.wake.set()
             return {**row, 'persisted': self.store.persistent}
+
+    def _supersede_request(self,reason):
+        if self.config.decision_mode!='workspace' and self.ocr is None:return
+        with self.lock:
+            self.planner_input_revision+=1
+            active=self.active_request
+        if active is not None:
+            active.cancel(reason)
+            self.store.event('request_preempted',{'reason':reason,'input_revision':self.planner_input_revision})
 
     def pause(self, paused=True):
         with self.message_lock:
@@ -256,6 +333,8 @@ class PlannerHarness:
                 self.plan = None
                 self.last_injected = None
             self.store.event("paused" if paused else "resumed", {"revision": self.revision})
+            self._supersede_request('paused' if paused else 'resumed')
+            if self.ocr is not None:self.ocr.set_paused(paused)
         self.user_wake.set()
         self.wake.set()
 
@@ -272,6 +351,7 @@ class PlannerHarness:
                 self.plan = None
                 self.last_injected = None
             self.store.event('constraints_changed', {'constraints': values, 'revision': self.revision})
+            self._supersede_request('constraints_changed')
         self.user_wake.set()
         self.wake.set()
 
@@ -281,6 +361,7 @@ class PlannerHarness:
         if self.closed.is_set() and self.fatal_error: return
         self.fatal_error = kind
         self.closed.set()
+        self._supersede_request('peer_fault')
         with self.lock: self.plan = None
         event_id = f"lumine-{self.run_id}-{hashlib.sha256(kind.encode()).hexdigest()[:12]}"
         event = {"event_id": event_id, "event_type": "lumine.runtime.fault", "version": 1,
@@ -325,8 +406,13 @@ class PlannerHarness:
                 anchor = min(self.frames, key=lambda f: abs(f["captured_at"]-self.plan.issued_at))
                 if all(f["frame_id"] != anchor["frame_id"] for f in selected): selected.insert(0, anchor)
             revision, goal, constraints = self.revision, self.goal, list(self.constraints)
+            input_revision=self.planner_input_revision
+            workpad=json.loads(encoded(self.workpad))
+            want_image=self.request_image
             state = self.state()
             plan = state["plan"]
+            thoughts = [dict(t) for t in self.actor_thoughts if t['seq']>self.actor_thought_cursor][-cfg.actor_thought_limit:]
+            cognition = json.loads(encoded(self.cognition.value)) if self.cognition else None
         messages, message_bytes = [], 0
         for m in self.store.pending_messages():
             size = len(encoded(m).encode("utf-8"))
@@ -335,17 +421,25 @@ class PlannerHarness:
         query = goal + " " + (plan["text"] if plan else "") + ' ' + ' '.join(m['text'] for m in messages)
         for episode in list(self.context.episodes)[-3:]:
             query += ' ' + ' '.join(d['text'] for d in episode.get('state_delta', []))
-        memories = self.store.recall(self.scope, query)
-        if len(selected) < cfg.image_limit:
+        memories = self.cognition.recall(query) if self.cognition else self.store.recall(self.scope, query)
+        if self.cognition is None and len(selected) < cfg.image_limit:
             for memory in memories:
                 evidence = self.store.memory_frame(memory)
                 if evidence and all(evidence['frame_id'] != f['frame_id'] for f in selected):
                     selected.insert(0, evidence)
                     break
+        ocr_snapshot=self.ocr.snapshot() if self.ocr else None
+        if ocr_snapshot is not None and ocr_snapshot['status']=='pending' and not want_image:
+            return False
+        model_frames=([{**latest,'source_frame_id':latest['frame_id'],
+                        'frame_id':'image:'+latest['frame_id'],'source':'image'}] if want_image else []) if self.ocr else selected
+        ocr_observations=ocr_snapshot['observations'] if ocr_snapshot else []
         build_started = time.monotonic()
         request, context_stats = self.context.build(scope=self.scope, goal=goal, constraints=constraints,
-                         guidance=plan, frames=selected, messages=messages, memories=memories, now=time.time(),
-                         last_output_error=state['last_model_error'])
+                         guidance=plan, frames=model_frames, messages=messages, memories=memories, now=time.time(),
+                         last_output_error=state['last_model_error'],cognition=cognition,actor_thoughts=thoughts,workpad=workpad,
+                         ocr_observations=ocr_observations,ocr_status=ocr_snapshot['status'] if ocr_snapshot else None)
+        proof_frames=[f for f in ocr_observations if f['frame_id'] in context_stats.get('ocr_frame_ids',[])]+model_frames
         context_stats["assembly_ms"] = (time.monotonic()-build_started)*1000
         context_stats['input_frame_age_ms'] = (time.monotonic()-latest['captured_monotonic'])*1000
         round_id, request_id = self.store.begin_round(self.run_id, request, [m["seq"] for m in messages])
@@ -354,34 +448,62 @@ class PlannerHarness:
                          "message_seqs": [m["seq"] for m in messages], "revision": revision,
                          "frame_id": latest["frame_id"], **context_stats})
         response = None
+        cancellation=RequestCancellation(self.closed) if cfg.decision_mode=='workspace' or self.ocr is not None else None
+        if cancellation is not None:
+            with self.lock:
+                self.active_request=cancellation
+                if input_revision!=self.planner_input_revision:cancellation.cancel('new_input_before_send')
+                if self.ocr is not None and model_frames and not cancellation.is_set():
+                    self.request_image=False  # One next-call attempt, not automatic image retries.
         try:
-            response = self.provider.infer(request, request_id, self.closed)
+            response = self.provider.infer(request, request_id, cancellation or self.closed)
+            if cancellation is not None and cancellation.is_set():
+                raise PlannerRequestCancelled('Request superseded',response)
             # A reply proves transport liveness even when its model-authored
             # decision is invalid. Parsing mistakes are recoverable feedback.
             with self.lock: self.planner_connected = True
-            decision = parse_response(response["response"])
+            decision = parse_response(response["response"],cfg.decision_mode,reasoning_effort=cfg.reasoning_effort,
+                                      observation_mode=cfg.observation_mode)
             with self.message_lock:
-                return self._settle(round_id, response, decision, context_stats, revision, latest)
+                return self._settle(round_id, response, decision, context_stats, revision, latest,
+                                    frames=proof_frames,thoughts=thoughts,cancellation=cancellation)
         except Exception as exc:
             if isinstance(exc, ProviderFailure): response = exc.evidence
-            self.store.finish_round(round_id, "cancelled" if self.closed.is_set() else "failed", response,
-                                    {"error_type": type(exc).__name__, "error": str(exc)[:300], **context_stats})
-            self.store.event("round_failed", {"round_id": round_id, "error_type": type(exc).__name__})
+            status='cancelled' if self.closed.is_set() else 'superseded' if isinstance(exc,PlannerRequestCancelled) else 'failed'
+            self.store.finish_round(round_id, status, response,
+                                    {"error_type": type(exc).__name__, "error": str(exc)[:300],
+                                     'cancel_reason':cancellation.reason if cancellation else None,**context_stats})
+            self.store.event('round_superseded' if status=='superseded' else 'round_failed', {"round_id": round_id, "error_type": type(exc).__name__})
             raise
         finally:
+            if cancellation is not None:
+                with self.lock:
+                    if self.active_request is cancellation:self.active_request=None
             self.store.prune()
 
-    def _settle(self, round_id, response, decision, context_stats, revision, latest):
+    def _settle(self, round_id, response, decision, context_stats, revision, latest, *, frames=None,thoughts=(),cancellation=None):
         cfg=self.config
         context_stats['result_frame_age_ms']=(time.monotonic()-latest['captured_monotonic'])*1000
         with self.lock:
             stale=(self.closed.is_set() or self.fatal_error or revision!=self.revision or
+                   cancellation is not None and cancellation.is_set() or
                    time.monotonic()-self.frames[-1]['captured_monotonic']>cfg.max_frame_age_seconds or
                    time.monotonic()-latest['captured_monotonic']>cfg.max_result_age_seconds)
         if stale:
             self.store.finish_round(round_id,'discarded',response,{'reason':'revision_changed_or_result_stale',**context_stats})
             self.store.event('round_discarded',{'round_id':round_id})
             return True
+        next_cognition = None
+        if self.cognition is not None:
+            next_cognition = self.cognition.apply(decision,round_id=round_id,now=time.time(),
+                                                   frames=[latest] if frames is None else frames,thoughts=thoughts)
+        next_workpad=self.workpad
+        if cfg.decision_mode=='workspace' and decision['workspace'] is not None:
+            if self.workpad is None or decision['workspace']!=self.workpad['note']:
+                next_workpad={'schema_version':1,'seq':(self.workpad or {}).get('seq',0)+1,
+                              'updated_at':time.time(),'source_round':round_id,
+                              'goal_fingerprint':hashlib.sha256(self.goal.encode()).hexdigest(),
+                              'note':json.loads(encoded(decision['workspace']))}
         result={'decision':decision,'revision':revision,**context_stats,
                 'usage':response['response'].get('usage'),'transport':response.get('transport')}
         self.store.finish_round(round_id,'accepted',response,result)
@@ -389,6 +511,14 @@ class PlannerHarness:
             if revision!=self.revision or self.closed.is_set() or self.fatal_error:
                 self.store.finish_round(round_id,'discarded',response,{'reason':'stopped_during_commit',**result})
                 return True
+            if cfg.decision_mode=='workspace':
+                self.store.save_states({'cognition_v5':next_cognition,'workpad_v1':next_workpad})
+                if next_workpad!=self.workpad:
+                    self.store.event('workpad_updated',{'round_id':round_id,'before':self.workpad,'after':next_workpad})
+                self.workpad=next_workpad
+            elif self.ocr is not None:
+                self.store.save_state('cognition_v5',next_cognition)
+            if self.ocr is not None:self.request_image=decision['request_image']
             text=decision['instruction']
             updated=False
             if text is not None and (self.plan is None or normalized(self.plan.text)!=normalized(text)):
@@ -396,9 +526,20 @@ class PlannerHarness:
                 self.plan=Guidance(self.version,revision,text,round_id,time.time())
                 updated=True
             self.last_round=round_id
-        self.context.accept(round_id,time.time(),decision,latest['frame_id'])
-        self.store.save_state('visual_history_v4',list(self.context.episodes))
-        for memory in decision['memory']:
+            if next_cognition is not None:
+                before = self.cognition.value
+                self.cognition.value = next_cognition
+                self.actor_thought_cursor = max(self.actor_thought_cursor,context_stats.get('actor_thought_last_seq',0))
+                if cfg.decision_mode!='workspace' and self.ocr is None:self.store.save_state('cognition_v5',next_cognition)
+                if before != next_cognition:
+                    changed_ids = {name:{item['id'] for item in decision[name]} for name in ('beliefs','memory')}
+                    def changed(value):
+                        return {'state':value['state'],**{name:[n for n in value[name] if n['id'] in changed_ids[name]]
+                                                        for name in ('beliefs','memory')}}
+                    self.store.event('cognition_updated',{'round_id':round_id,'before':changed(before),'after':changed(next_cognition)})
+        self.context.accept(round_id,time.time(),decision,(frames[-1]['frame_id'] if frames else None) if self.ocr else latest['frame_id'])
+        self.store.save_state(self.history_key,list(self.context.episodes))
+        for memory in ([] if self.cognition else decision['memory']):
             evidence={k:latest[k] for k in ('frame_id','captured_at','observation_index','actor_session_id')}
             evidence.update(round_id=round_id,author='deepseek',schema_version=SCHEMA_VERSION,
                 image_artifact=hashlib.sha256(base64.b64decode(latest['data_url'].split(',',1)[1])).hexdigest())
@@ -454,7 +595,13 @@ class PlannerHarness:
                             with self.lock: self.last_model_error = None
                     except Exception as exc:
                         failures += 1; ran = True
-                        if isinstance(exc, ProviderFailure) and not self.closed.is_set():
+                        if isinstance(exc,PlannerRequestCancelled):
+                            failures=internal_failures=0
+                        elif isinstance(exc, PlannerDeadlineExceeded) and not self.closed.is_set():
+                            internal_failures = 0
+                            self.store.event('round_unavailable', {'error_type': type(exc).__name__,
+                                'reason': 'planner_compute_deadline', 'recoverable': True})
+                        elif isinstance(exc, ProviderFailure) and not self.closed.is_set():
                             self.fault('planner_connection_failed', {'error_type': type(exc).__name__})
                         elif isinstance(exc, ValueError):
                             internal_failures = 0
@@ -486,6 +633,8 @@ class PlannerHarness:
 
     def close(self):
         self.closed.set(); self.wake.set()
+        self._supersede_request('runtime_stopped')
+        if self.ocr is not None:self.ocr.close()
         with self.lock: self.plan = None
         if self.http: self.http.close()
         if self.thread:

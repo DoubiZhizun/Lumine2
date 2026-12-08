@@ -268,9 +268,7 @@ class RecorderTests(unittest.TestCase):
         self.assertNotIn('request_started_at_unix', row)
         self.assertEqual(row['observation_index'], 3)
 
-    def test_capture_error_and_release_error_do_not_hide_the_original_guard_failure(self):
-        capture_started, action_failed = threading.Event(), threading.Event()
-
+    def test_capture_error_survives_release_failure_before_action_dispatch(self):
         class Game:
             stop_event = threading.Event()
             active_keys = set()
@@ -284,14 +282,10 @@ class RecorderTests(unittest.TestCase):
             def observe(self):
                 self.observations += 1
                 if self.observations == 2:
-                    capture_started.set()
-                    action_failed.wait(1)
                     raise RuntimeError('screenshot stalled')
                 return np.zeros((40, 60, 3), dtype=np.uint8), {'observation_frame_id': 1}
             def step(self, action, **kwargs):
-                capture_started.wait(1)
-                action_failed.set()
-                raise RuntimeError('No fresh virtual-display frame; refusing input')
+                raise AssertionError('Action must wait for the next observation')
             def _execute_no_op_action(self):
                 raise RuntimeError('release failed too')
 
@@ -304,11 +298,11 @@ class RecorderTests(unittest.TestCase):
                 args = SimpleNamespace(backend='qmp', record_frames=False, instruction='test',
                                        max_steps=2, handoff_release_keys=set(), runtime_log=log)
                 with patch('lumine2_client.model.inference.infer_action', side_effect=infer):
-                    with self.assertRaisesRegex(RuntimeError, 'No fresh virtual-display'):
+                    with self.assertRaisesRegex(RuntimeError, 'screenshot stalled'):
                         run_loop(Game(), SimpleNamespace(reset=lambda: None), args, None, system_prompt='test')
             steps = self.rows(root, 'steps')
             self.assertEqual([r['observation_index'] for r in steps], [0, 1])
-            self.assertEqual([r['action_status'] for r in steps], ['interrupted', 'observation_error'])
+            self.assertEqual([r['action_status'] for r in steps], ['discarded', 'observation_error'])
             self.assertIn('screenshot stalled', steps[-1]['error'])
             self.assertTrue(any(r['event'] == 'cleanup_failed' for r in self.rows(root, 'events')))
 
