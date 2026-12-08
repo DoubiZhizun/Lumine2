@@ -39,11 +39,15 @@ The repository root contains an SM120-only Docker image for CUDA 13.3. Build fro
 
 ```bash
 docker build --platform linux/amd64 -t lumine2-server:5090 .
-docker run --rm --gpus all -p 8000:8000 \
+docker run --rm --gpus all --stop-timeout 45 \
+  -p 127.0.0.1:8000:8000 -p 127.0.0.1:8001:8001 \
   -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v /path/to/ocr:/models/ocr/PP-OCRv6-medium \
   -v lumine2-cache:/app/.install-cache \
   lumine2-server:5090
 ```
+
+The default image starts the model server (8000) and GPU OCR (8001) together, with no CPU fallback. `/path/to/ocr` may be an empty directory writable by container UID/GID 10001:10001; RapidOCR downloads its models on first use and reuses them thereafter, using its normal downloader/cache behavior. Alternatively copy `PP-OCRv6_det_medium.onnx` and `PP-OCRv6_rec_medium.onnx`; a populated directory can be mounted `:ro`. The character dictionary is embedded, so no other OCR weights or separate dictionary are required. Examples bind host loopback; select a trusted binding for remote access.
 
 The service always listens on port `8000` inside the container. To expose a different host port, change only the first side of `-p`, for example `-p 18000:8000`. The cache volume preserves compiled kernels across container recreation. See [Docker installation](docs/INSTALL.md#docker).
 
@@ -212,25 +216,33 @@ Thanks to [FlashInfer](https://github.com/flashinfer-ai/flashinfer) and [NVIDIA 
 
 Original Lumine 2 code and documentation are licensed under the [Apache License 2.0](../LICENSE).
 
-## Optional isolated OCR service (2026-12-08)
+## GPU OCR in the server image (2026-12-08)
 
-OCR runs as a separate non-root process on loopback, with its own Python environment and request slot. `requirements-ocr.txt` pins the CPU environment; `requirements-ocr-gpu.txt` pins CUDA 13 ONNX Runtime without Torch. Never install these into the actor's environment. `WITH_OCR=1` builds the CPU environment; `WITH_OCR=gpu` builds both independent environments for rollback. Default `WITH_OCR=0` leaves OCR out.
+A plain `docker build -t lumine2-server:5090 .` now includes an isolated CUDA 13 OCR environment, with pinned RapidOCR 3.10.1 and ONNX Runtime GPU 1.32.0. It does not install a second CPU OCR environment. `WITH_OCR=gpu` is the default; `--build-arg WITH_OCR=0` builds the legacy server-only image. `OCR_ENABLED=0` disables OCR at runtime when explicitly needed.
 
-**Weights are external data, never image contents.** The build does not run OCR or separately download weights, and explicitly removes the three default ONNX files bundled in the RapidOCR wheel in the same installation layer. Mount prepared weights at `/models/ocr/PP-OCRv6-small` or `/models/ocr/PP-OCRv6-medium`; each contains the matching `PP-OCRv6_det_<size>.onnx` and `PP-OCRv6_rec_<size>.onnx`. A populated read-only model mount works; provisioning/downloads require a separate writable directory. `--model-dir` overrides the external path for temporary development. Model URLs/hashes are fixed by RapidOCR 3.10.1's official manifest and checked when loading.
+**Weights are external data, never image contents.** The build does not start OCR or download its weights. It removes the default ONNX files bundled inside the RapidOCR wheel in the same installation layer, and `.dockerignore` excludes ONNX and checkpoint files. The default external directory is `/models/ocr/PP-OCRv6-medium`; copy exactly:
 
-```bash
-# CPU fallback, default listener 127.0.0.1:8001
-/opt/venv/bin/python start_ocr.py --python /opt/ocr-venv/bin/python \
-  --data-dir /app/.install-cache/ocr-cpu --device cpu
-# GPU candidate: test a separate loopback port before taking over 8001
-/opt/venv/bin/python start_ocr.py --python /opt/ocr-gpu-venv/bin/python \
-  --data-dir /app/.install-cache/ocr-gpu --device cuda --model-size medium --port 8002
+```text
+PP-OCRv6_det_medium.onnx
+PP-OCRv6_rec_medium.onnx
 ```
 
-The helper supports `--model-dir`, `--port`, `--cpu-fallback-port`, `--threads`, `--startup-timeout` and `--stop`. Stop validates the owned PID; starting an existing PID with different settings fails explicitly. GPU launch reuses the image's CUDA/cuDNN libraries via the child environment only, without importing Torch or changing actor packages. Logs, PID and CUDA compilation cache stay under `--data-dir`; model weights do not default there. After container restart the service must be started manually.
+An empty writable directory is also supported. RapidOCR uses its original model downloader and cache handling to populate this external directory; later launches reuse the files. A populated directory may be mounted read-only. The recognizer embeds its character dictionary; classification is disabled, so no third weight file or separate dictionary is needed.
 
-GPU mode verifies both detection/recognition sessions have CUDA as their primary provider and disables silent runtime fallback. It uses PP-OCRv6 medium, at most 1280-pixel detection long edge, one recognition crop per batch, two ONNX compute threads, a 1 GiB arena per model session, heuristic cuDNN selection and restricted workspace. Recognition pads background to seven bounded widths (320–4096), preserving text pixels; those shapes and the 1280×720 detector are warmed before readiness. The arena limits are **not** limits on total VRAM or compute, and single-GPU scheduling is not hard isolation. Before detection and each recognition crop, a best-effort health gate waits for the actor to be idle. If the actor remains busy or its health is unavailable, the frame is deferred with 429. Health checks and CUDA launches are not atomic, so this is admission control rather than preemption. Benchmark actor tail latency before switching defaults; keep CPU available for rollback.
+The container entrypoint starts the normal `start.sh` server, waits for its health, then starts GPU OCR and warms it. Docker health requires both services. SIGTERM/SIGINT stop and reap both child processes; an unexpected service exit stops its peer and fails the container. Use `--stop-timeout 45` to allow the default 30-second graceful cleanup. Native `bash start.sh` installs retain their server-only behavior.
 
-GPU requests are limited to one concurrent request and a one-second start interval (up to 50ms early arrival is delayed off-GPU); excess requests receive 429 without queueing. With `--cpu-fallback-port`, a deferred frame is sent to the separate CPU endpoint (800ms socket timeout), preserving frame identity. Keep CPU on 8003 and GPU on the existing 8001 client interface; this fallback yields recognition quality for actor priority on those frames. GPU runtime errors other than admission deferral remain explicit errors. CPU defaults to one slot without a rate interval and four ONNX compute threads. These thread settings are not total process-thread or CPU-core limits. `/v1/ocr` accepts bounded base64 images/frame identity and returns text/confidence/normalized boxes. There is no URL fetch or arbitrary file input. Access logs exclude screenshots and text. Use SSH forwarding; no new Docker/LAN port mapping is needed.
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| OCR_ENABLED | gpu | Set 0 only for an explicit server-only launch |
+| OCR_MODEL_DIR | /models/ocr/PP-OCRv6-medium | External directory; writable on first download, optionally read-only once populated |
+| OCR_PYTHON | /opt/ocr-gpu-venv/bin/python | Isolated GPU environment |
+| OCR_HOST / OCR_PORT | 0.0.0.0 / 8001 | Container listener, published only as requested by Docker |
+| OCR_DATA_DIR | /app/.install-cache/ocr-gpu | Writable CUDA cache, separate from weights |
+| SERVER_STARTUP_TIMEOUT / OCR_STARTUP_TIMEOUT | 1200 / 120 seconds | Bounded startup waits |
+| CONTAINER_STOP_TIMEOUT | 30 seconds | Grace period before terminating remaining children |
+
+GPU mode verifies CUDA is the primary provider for detection and recognition. OCR admits one request at a time and at most one start per second. Before detection and each recognition crop it waits briefly for the actor to be idle; when its budget is exhausted, it returns 429 and the client continues with later frames. It never sends a frame to CPU. The arena limits and admission checks reduce contention; they are not hard GPU isolation.
+
+For non-Docker development, `start_ocr.py` still owns its explicit PID/data directory. It is not needed to launch either service in the packaged image. OCR has no authentication, like the model server: publish only on a trusted network or use host-loopback bindings and SSH forwarding.
 
 The model server reports `thinking_schedule=native_only_v1`: external prefills still create SASH episodes, while only native actor thoughts reset the forced-thinking interval. This serving change requires a normal container restart after a development source update.

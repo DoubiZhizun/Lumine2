@@ -39,11 +39,15 @@ Server 通过 [CUDA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/index.ht
 
 ```bash
 docker build --platform linux/amd64 -t lumine2-server:5090 .
-docker run --rm --gpus all -p 8000:8000 \
+docker run --rm --gpus all --stop-timeout 45 \
+  -p 127.0.0.1:8000:8000 -p 127.0.0.1:8001:8001 \
   -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v /path/to/ocr:/models/ocr/PP-OCRv6-medium \
   -v lumine2-cache:/app/.install-cache \
   lumine2-server:5090
 ```
+
+默认镜像同时启动主模型服务8000和GPU OCR8001，无CPU回退。`/path/to/ocr`可以是容器用户可写的空目录，RapidOCR首次启动会自动下载模型，后续复用；沿用原生下载/缓存方式。也可直接复制`PP-OCRv6_det_medium.onnx`、`PP-OCRv6_rec_medium.onnx`，两文件已齐时可将该挂载改成`:ro`。识别词典嵌在ONNX里，不需要其他OCR权重或独立词典。默认容器UID/GID为10001:10001，空目录应给它写权限。示例绑定宿主回环；远程使用可自行选择受信任的绑定地址。
 
 服务在容器内固定监听 `8000`。如需修改宿主机对外端口，只改 `-p` 左侧，例如 `-p 18000:8000`。缓存卷可保留重新创建容器后的编译内核缓存。详见 [Docker 安装说明](docs/INSTALL.zh-CN.md#docker)。
 

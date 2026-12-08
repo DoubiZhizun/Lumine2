@@ -188,11 +188,15 @@ On an RTX 5090 host, the repository also includes a CUDA 13.3 container image. B
 
 ```bash
 docker build --platform linux/amd64 -t lumine2-server:5090 .
-docker run --rm --gpus all -p 8000:8000 \
+docker run --rm --gpus all --stop-timeout 45 \
+  -p 127.0.0.1:8000:8000 -p 127.0.0.1:8001:8001 \
   -v /path/to/Lumine2:/models/Lumine2:ro \
+  -v /path/to/ocr:/models/ocr/PP-OCRv6-medium \
   -v lumine2-cache:/app/.install-cache \
   lumine2-server:5090
 ```
+
+The default image starts the model server (8000) and GPU OCR (8001) together, with no CPU fallback. `/path/to/ocr` may be an empty directory writable by container UID/GID 10001:10001; RapidOCR downloads its models on first use and reuses them thereafter, using its normal downloader/cache behavior. Alternatively copy `PP-OCRv6_det_medium.onnx` and `PP-OCRv6_rec_medium.onnx`; a populated directory can be mounted `:ro`. The character dictionary is embedded, so no other OCR weights or separate dictionary are required. Examples bind host loopback; select a trusted binding for remote access.
 
 The Dockerfile targets SM120 only. Its default `WEIGHT_LOAD_BACKEND=instanttensor` path uses InstantTensor 0.2.3 with unbuffered Linux AIO/O_DIRECT loading, keeping model shards out of the page cache; set `WEIGHT_LOAD_BACKEND=streaming` only for an explicit rollback. See [Docker installation](server/docs/INSTALL.md#docker) for prerequisites and port-mapping options.
 

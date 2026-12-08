@@ -10,9 +10,9 @@ FROM ${PROTOCOL_TEST_IMAGE} AS protocol-test
 WORKDIR /app/server
 COPY server/sash ./sash
 COPY server/strip_ocr_weights.py ./
-COPY server/tests/__init__.py server/tests/test_external_thought.py server/tests/test_thought_format.py server/tests/test_ocr_service.py server/tests/test_strip_ocr_weights.py ./tests/
+COPY server/tests/__init__.py server/tests/test_external_thought.py server/tests/test_thought_format.py server/tests/test_ocr_service.py server/tests/test_strip_ocr_weights.py server/tests/test_container_runtime.py ./tests/
 ENV PYTHONDONTWRITEBYTECODE=1
-RUN python -m unittest tests.test_external_thought tests.test_thought_format tests.test_ocr_service tests.test_strip_ocr_weights -v
+RUN python -m unittest tests.test_external_thought tests.test_thought_format tests.test_ocr_service tests.test_strip_ocr_weights tests.test_container_runtime -v
 
 FROM nvidia/cuda:${CUDA_VERSION}-devel-${UBUNTU_VERSION} AS builder
 
@@ -131,7 +131,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG APP_UID=10001
 ARG APP_GID=10001
-ARG WITH_OCR=0
+ARG WITH_OCR=gpu
 ARG BUILD_PROXY=""
 ARG BUILD_NO_PROXY="localhost,127.0.0.1"
 
@@ -174,6 +174,9 @@ ENV PATH=/opt/venv/bin:${PATH} \
     INSTANTTENSOR_CACHE_BUFFER=0 \
     TP_SIZE=1 \
     MODEL_PATH=/models/Lumine2 \
+    OCR_ENABLED=${WITH_OCR} \
+    OCR_PYTHON=/opt/ocr-gpu-venv/bin/python \
+    OCR_MODEL_DIR=/models/ocr/PP-OCRv6-medium \
     XDG_CACHE_HOME=/app/.install-cache/xdg \
     HF_HOME=/app/.install-cache/huggingface \
     TORCH_EXTENSIONS_DIR=/opt/torch-extensions \
@@ -185,19 +188,12 @@ COPY --from=builder /opt/python /opt/python
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder --chown=lumine:lumine /opt/torch-extensions /opt/torch-extensions
 COPY --from=builder --chown=lumine:lumine /app/server /app/server
-COPY server/requirements-ocr.txt /app/server/requirements-ocr.txt
 COPY server/requirements-ocr-gpu.txt /app/server/requirements-ocr-gpu.txt
 COPY server/strip_ocr_weights.py /app/server/strip_ocr_weights.py
 COPY --chown=lumine:lumine server/start_ocr.py /app/server/start_ocr.py
 
-# Optional OCR environments stay separate from the actor's CUDA/PyTorch.
-# Invoke /opt/ocr-venv/bin/python -m sash.ocr_service on container loopback.
-RUN if [[ "${WITH_OCR}" == 1 || "${WITH_OCR}" == gpu ]]; then \
-        /opt/venv/bin/python -m venv /opt/ocr-venv \
-        && /opt/ocr-venv/bin/python -m pip install --no-cache-dir -r /app/server/requirements-ocr.txt \
-        && /opt/ocr-venv/bin/python /app/server/strip_ocr_weights.py \
-        && /opt/ocr-venv/bin/python -m pip check; \
-    fi \
+# GPU OCR stays separate from the actor's CUDA/PyTorch; no CPU environment.
+RUN [[ "${WITH_OCR}" == 0 || "${WITH_OCR}" == gpu ]] \
     && if [[ "${WITH_OCR}" == gpu ]]; then \
         /opt/venv/bin/python -m venv /opt/ocr-gpu-venv \
         && /opt/ocr-gpu-venv/bin/python -m pip install --no-cache-dir -r /app/server/requirements-ocr-gpu.txt \
@@ -220,10 +216,10 @@ USER lumine
 WORKDIR /app/server
 
 STOPSIGNAL SIGTERM
-EXPOSE 8000
+EXPOSE 8000 8001
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20m --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+    CMD ["python", "-m", "sash.container_runtime", "--healthcheck"]
 
-ENTRYPOINT ["/bin/bash", "/app/server/start.sh"]
+ENTRYPOINT ["python", "-m", "sash.container_runtime"]
 CMD ["--idle-reset-secs", "3600"]
