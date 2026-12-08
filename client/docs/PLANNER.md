@@ -2,7 +2,7 @@
 
 ## OCR-first global decisions (2026-12-08)
 
-The example now selects `observation_mode=ocr`, workspace/Schema v7, with the existing four-second minimum planner interval, native reasoning off and 2560 output tokens. The one-second sampler feeds an independent latest-frame OCR worker. Normal planner calls contain OCR text, native actor reports and maintained cognition, with no image.
+The current example selects `observation_mode=ocr`, stateful/Schema v9, native low reasoning and 4096 output tokens, with the existing four-second minimum planner interval. The original workspace/v7 mode described below remains available. The one-second sampler feeds an independent latest-frame OCR worker. Normal planner calls contain OCR text, native actor reports and maintained cognition, with no image.
 
 V7 adds the required boolean `request_image`. True requests one latest image on the next call; that attempt consumes the request even if the reply is rejected. A later valid decision may request another image. OCR, images and actor reports use distinct `ocr:`, `image:` and `thought:` evidence ids. Invalid replies cannot publish cognition or guidance.
 

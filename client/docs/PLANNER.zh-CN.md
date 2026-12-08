@@ -2,7 +2,7 @@
 
 ## OCR全局认识与下一轮单图（2026-12-08）
 
-示例现在使用`observation_mode=ocr`、workspace/Schema v7，DeepSeek仍是4秒最短单请求、none/2560输出。原有每秒一张是采样频率；OCR独立处理样本，DeepSeek读取近期文字、小模型报告与认识，常规不附图。Lumine2的adaptive和输入时序不变。
+当前示例使用`observation_mode=ocr`、stateful/Schema v9，DeepSeek为4秒最短单请求、原生low/4096输出。下文初版workspace/v7仍保留兼容。原有每秒一张是采样频率；OCR独立处理样本，DeepSeek读取近期文字、小模型报告与认识，常规不附图。Lumine2的adaptive和输入时序不变。
 
 v7增加必填布尔`request_image`。true申请下一次调用的一张最新图，发起该次请求即消费；坏回复不会自动重播图片，模型可重新申请。false恢复文字。`ocr:`、`image:`、`thought:`区分来源，`current`指最后可用OCR/图；不接受未提供的引用。合法完整决策才更新认识和发布指导。
 
